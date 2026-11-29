@@ -202,6 +202,38 @@ async fn history_snapshot_filters_runs_and_returns_summary_rows() -> Result<()> 
 }
 
 #[tokio::test]
+async fn history_filter_form_submission_ignores_empty_fields() -> Result<()> {
+    let srv = HttpTestServerBuilder::new().spawn().await?;
+    let matching_id = RunFixture::review("group/repo", 7, "sha")
+        .result("commented")
+        .preview("Review findings")
+        .insert(&srv.state)
+        .await?;
+    let other_id = RunFixture::review("group/repo", 8, "sha")
+        .result("pass")
+        .preview("Review clean")
+        .insert(&srv.state)
+        .await?;
+
+    let query = "limit=100&repo=&iid=&kind=all&result=&q=findings";
+    let page = reqwest::get(format!("http://{}/history?{query}", srv.address)).await?;
+    assert_eq!(page.status(), StatusCode::OK);
+    let html = page.text().await?;
+    assert!(html.contains(&format!("href=\"/history/{matching_id}\"")));
+    assert!(!html.contains(&format!("href=\"/history/{other_id}\"")));
+    let invalid = reqwest::get(format!("http://{}/history?iid=%207%20", srv.address)).await?;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let body: Value = reqwest::get(format!("http://{}/api/history?{query}", srv.address))
+        .await?
+        .json()
+        .await?;
+    let runs = body["runs"].as_array().expect("runs array");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["id"], matching_id);
+    Ok(())
+}
+
+#[tokio::test]
 async fn history_page_renders_field_based_filters_layout() -> Result<()> {
     let srv = HttpTestServerBuilder::new().spawn().await?;
     let state = Arc::clone(&srv.state);

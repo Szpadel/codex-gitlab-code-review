@@ -4,12 +4,13 @@ use crate::state::{
     ReviewRateLimitTarget,
 };
 use anyhow::Context;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::str::FromStr;
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct HistoryQueryParams {
     pub(crate) repo: Option<String>,
+    #[serde(default, deserialize_with = "empty_as_none_u64")]
     pub(crate) iid: Option<u64>,
     pub(crate) kind: Option<String>,
     pub(crate) result: Option<String>,
@@ -18,6 +19,17 @@ pub(crate) struct HistoryQueryParams {
     pub(crate) page: Option<usize>,
     pub(crate) after: Option<String>,
     pub(crate) before: Option<String>,
+}
+
+/// HTML forms send empty inputs as `name=`, so an empty value means "no filter".
+fn empty_as_none_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)?
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| value.parse::<u64>().map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,7 +160,7 @@ impl HistoryQueryParams {
             anyhow::bail!("invalid history query: cannot include both after and before cursors");
         }
         Ok(status::HistoryQuery {
-            repo: self.repo,
+            repo: self.repo.filter(|value| !value.trim().is_empty()),
             iid: self.iid,
             kind: match self
                 .kind
