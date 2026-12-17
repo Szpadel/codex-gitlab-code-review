@@ -343,6 +343,47 @@ async fn get_mr_deserializes_legacy_work_in_progress_as_draft() -> Result<()> {
 }
 
 #[tokio::test]
+async fn merge_request_endpoints_deserialize_description_variants() -> Result<()> {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/group%2Frepo/merge_requests/40"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "iid": 40,
+            "sha": "abc",
+            "title": "Add timeout",
+            "description": "Fixes hung socket reads."
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/group%2Frepo/merge_requests"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .append_header("X-Next-Page", "")
+                .set_body_json(vec![
+                    serde_json::json!({ "iid": 40, "sha": "abc", "description": "Body text" }),
+                    serde_json::json!({ "iid": 41, "sha": "def", "description": null }),
+                    serde_json::json!({ "iid": 42, "sha": "ghi" }),
+                ]),
+        )
+        .mount(&server)
+        .await;
+
+    let client = GitLabClient::new(&server.uri(), "token")?;
+    let single = client.get_mr("group/repo", 40).await?;
+    assert_eq!(
+        single.description.as_deref(),
+        Some("Fixes hung socket reads.")
+    );
+
+    let listed = client.list_open_mrs("group/repo").await?;
+    assert_eq!(listed[0].description.as_deref(), Some("Body text"));
+    assert_eq!(listed[1].description, None);
+    assert_eq!(listed[2].description, None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn list_open_mrs_accepts_both_draft_fields() -> Result<()> {
     let server = MockServer::start().await;
     let response = ResponseTemplate::new(200)
