@@ -1587,21 +1587,11 @@ impl ReviewRunContext {
         finish_task_run_history(&self.state, &task, finish).await
     }
 
-    async fn handle_pass(&self, run: &ReviewRunIdentity<'_>, summary: String) -> Result<()> {
-        if self.bail_if_cancelled(run).await? {
-            return Ok(());
-        }
-        if self.config.review.dry_run || !self.uses_awards() {
-            info!(
-                repo = run.repo,
-                iid = run.iid,
-                "dry run: skipping thumbs up"
-            );
-        } else {
-            self.award_service
-                .ensure_award(run.repo, run.iid, &self.config.review.thumbs_emoji)
-                .await?;
-        }
+    async fn record_pass_outcome(
+        &self,
+        run: &ReviewRunIdentity<'_>,
+        summary: String,
+    ) -> Result<()> {
         let result = if self.config.review.dry_run {
             ReviewRunResult::DryRunPass
         } else {
@@ -1627,6 +1617,24 @@ impl ReviewRunContext {
         Ok(())
     }
 
+    async fn handle_pass(&self, run: &ReviewRunIdentity<'_>, summary: String) -> Result<()> {
+        if self.bail_if_cancelled(run).await? {
+            return Ok(());
+        }
+        if self.config.review.dry_run || !self.uses_awards() {
+            info!(
+                repo = run.repo,
+                iid = run.iid,
+                "dry run: skipping thumbs up"
+            );
+        } else {
+            self.award_service
+                .ensure_award(run.repo, run.iid, &self.config.review.thumbs_emoji)
+                .await?;
+        }
+        self.record_pass_outcome(run, summary).await
+    }
+
     async fn handle_pass_with_comment(
         &self,
         run: &ReviewRunIdentity<'_>,
@@ -1640,9 +1648,18 @@ impl ReviewRunContext {
             return Ok(());
         }
         if self.config.review.dry_run {
-            info!(repo = run.repo, iid = run.iid, "dry run: skipping comment");
+            info!(
+                repo = run.repo,
+                iid = run.iid,
+                "dry run: skipping thumbs up and comment"
+            );
         } else {
-            post_review_comment(PostReviewCommentRequest {
+            if self.uses_awards() {
+                self.award_service
+                    .ensure_award(run.repo, run.iid, &self.config.review.thumbs_emoji)
+                    .await?;
+            }
+            if let Err(err) = post_review_comment(PostReviewCommentRequest {
                 inline_review_comments_enabled,
                 lane: self.lane,
                 config: &self.config,
@@ -1655,9 +1672,13 @@ impl ReviewRunContext {
                 comment: &comment,
                 discussion_source,
             })
-            .await?;
+            .await
+            {
+                self.withdraw_pass_award(run.repo, run.iid).await;
+                return Err(err);
+            }
         }
-        self.handle_pass(run, comment.summary).await
+        self.record_pass_outcome(run, comment.summary).await
     }
 
     async fn handle_comment(

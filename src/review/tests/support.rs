@@ -276,6 +276,7 @@ pub(super) struct InlineReviewGitLab {
     pub(super) create_diff_discussion_error: Option<String>,
     pub(super) create_note_error: Option<String>,
     pub(super) add_award_error: Option<String>,
+    pub(super) persist_writes: bool,
     pub(super) list_open_error_project: Option<String>,
     pub(super) stop_on_mr_refresh: Option<Arc<ServiceLifecycle>>,
     pub(super) created_note_bodies: Mutex<Vec<String>>,
@@ -297,6 +298,7 @@ impl InlineReviewGitLab {
             create_diff_discussion_error: None,
             create_note_error: None,
             add_award_error: None,
+            persist_writes: false,
             list_open_error_project: None,
             stop_on_mr_refresh: None,
             created_note_bodies: Mutex::new(Vec::new()),
@@ -384,11 +386,33 @@ impl GitLabApi for InlineReviewGitLab {
         if self.add_award_error.as_deref() == Some(name) {
             return Err(anyhow!("award publication failed"));
         }
-        self.inner.add_award(project, iid, name).await
+        self.inner.add_award(project, iid, name).await?;
+        if self.persist_writes {
+            let mut map = self.inner.awards.lock().unwrap();
+            let entries = map.entry((project.to_string(), iid)).or_default();
+            let next_id = entries.iter().map(|award| award.id).max().unwrap_or(0) + 1;
+            entries.push(AwardEmoji {
+                id: next_id,
+                name: name.to_string(),
+                user: self.inner.bot_user.clone(),
+            });
+        }
+        Ok(())
     }
 
     async fn delete_award(&self, project: &str, iid: u64, award_id: u64) -> Result<()> {
-        self.inner.delete_award(project, iid, award_id).await
+        self.inner.delete_award(project, iid, award_id).await?;
+        if self.persist_writes
+            && let Some(entries) = self
+                .inner
+                .awards
+                .lock()
+                .unwrap()
+                .get_mut(&(project.to_string(), iid))
+        {
+            entries.retain(|award| award.id != award_id);
+        }
+        Ok(())
     }
 
     async fn list_notes(&self, project: &str, iid: u64) -> Result<Vec<Note>> {
@@ -407,7 +431,18 @@ impl GitLabApi for InlineReviewGitLab {
             .lock()
             .unwrap()
             .push(body.to_string());
-        self.inner.create_note(project, iid, body).await
+        self.inner.create_note(project, iid, body).await?;
+        if self.persist_writes {
+            let mut map = self.inner.notes.lock().unwrap();
+            let entries = map.entry((project.to_string(), iid)).or_default();
+            let next_id = entries.iter().map(|note| note.id).max().unwrap_or(0) + 1;
+            entries.push(Note {
+                id: next_id,
+                body: body.to_string(),
+                author: self.inner.bot_user.clone(),
+            });
+        }
+        Ok(())
     }
 
     async fn create_diff_discussion(
