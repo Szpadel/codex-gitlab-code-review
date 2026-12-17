@@ -15,6 +15,8 @@ pub struct MergeRequest {
     /// GitLab state, or None if the response did not include a state.
     pub state: Option<String>,
     pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
     pub web_url: Option<String>,
     pub draft: bool,
     pub created_at: Option<DateTime<Utc>>,
@@ -36,6 +38,8 @@ struct RawMergeRequest {
     pub iid: u64,
     pub state: Option<String>,
     pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
     pub web_url: Option<String>,
     #[serde(default)]
     pub draft: Option<bool>,
@@ -61,6 +65,7 @@ impl From<RawMergeRequest> for MergeRequest {
             iid: raw.iid,
             state: raw.state,
             title: raw.title,
+            description: raw.description,
             web_url: raw.web_url,
             draft: raw
                 .draft

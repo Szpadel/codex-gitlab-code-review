@@ -123,6 +123,26 @@ impl DockerCodexRunner {
         })
     }
 
+    pub(super) fn code_location_schema() -> Value {
+        json!({
+            "type": "object",
+            "required": ["absolute_file_path", "line_range"],
+            "properties": {
+                "absolute_file_path": { "type": "string" },
+                "line_range": {
+                    "type": "object",
+                    "required": ["start", "end"],
+                    "properties": {
+                        "start": { "type": "integer" },
+                        "end": { "type": "integer" }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
     pub(super) fn security_review_output_schema() -> Value {
         json!({
             "type": "object",
@@ -149,23 +169,7 @@ impl DockerCodexRunner {
                             "body": { "type": "string" },
                             "confidence_score": { "type": "number" },
                             "priority": { "type": ["integer", "null"] },
-                            "code_location": {
-                                "type": "object",
-                                "required": ["absolute_file_path", "line_range"],
-                                "properties": {
-                                    "absolute_file_path": { "type": "string" },
-                                    "line_range": {
-                                        "type": "object",
-                                        "required": ["start", "end"],
-                                        "properties": {
-                                            "start": { "type": "integer" },
-                                            "end": { "type": "integer" }
-                                        },
-                                        "additionalProperties": false
-                                    }
-                                },
-                                "additionalProperties": false
-                            }
+                            "code_location": Self::code_location_schema()
                         },
                         "additionalProperties": false
                     }

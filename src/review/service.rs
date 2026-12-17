@@ -1334,6 +1334,7 @@ mod pending_rate_limit_tests {
             iid,
             state: Some("opened".to_string()),
             title: None,
+            description: None,
             web_url: None,
             draft: false,
             created_at: Some(updated_at),

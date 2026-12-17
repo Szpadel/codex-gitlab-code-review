@@ -56,8 +56,8 @@ config:
     commentMarkerPrefix: "<!-- codex-review:sha="
     staleInProgressMinutes: 120
     dryRun: false
-    # Optional. Extra review instructions appended to a synced copy of Codex's
-    # upstream review target prompt templates when set.
+    # Optional. Extra review instructions appended to the built-in general review
+    # developer instructions (sent via `developerInstructions` on `thread/start`).
     additionalDeveloperInstructions: null
     security:
       contextTtlSeconds: 1209600

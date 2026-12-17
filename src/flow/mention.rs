@@ -1915,6 +1915,7 @@ mod tests {
             iid: 7,
             state: Some("opened".to_string()),
             title: Some("Demo".to_string()),
+            description: None,
             web_url: Some("https://gitlab.example.com/group/repo/-/merge_requests/7".to_string()),
             draft: false,
             created_at: None,

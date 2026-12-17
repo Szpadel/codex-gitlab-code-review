@@ -22,7 +22,6 @@ use super::container::{
 use super::gitlab_discovery::{
     gitlab_discovery_mcp_probe_exec_command, gitlab_discovery_mcp_startup_failure_events,
 };
-use super::review_flow::ReviewTargetRequest;
 use super::review_output::parse_review_output;
 use super::scripts::{
     BuildCommandScriptInput, ConfiguredSessionOverride, browser_mcp_prereq_script,
@@ -237,6 +236,7 @@ fn review_context_with_target_branch(target_branch: Option<&str>) -> ReviewConte
             iid: 11,
             state: Some("opened".to_string()),
             title: Some("Title".to_string()),
+            description: None,
             web_url: Some("https://gitlab.example.com/group/repo/-/merge_requests/11".to_string()),
             draft: false,
             created_at: None,

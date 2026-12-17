@@ -21,6 +21,48 @@ async fn award_publication_failure_finalizes_review_and_retry() -> Result<()> {
     .await
 }
 
+#[tokio::test]
+async fn pass_with_comment_note_failure_skips_thumbs_award() -> Result<()> {
+    let config = test_config();
+    let inner = fake_gitlab(vec![mr(1, "sha1")]);
+    let mut gitlab = InlineReviewGitLab::new(Arc::clone(&inner), vec![], vec![]);
+    gitlab.create_note_error = Some("note publication failed".to_string());
+    let runner = Arc::new(FakeRunner {
+        result: Mutex::new(Some(CodexResult::PassWithComment(
+            crate::codex_runner::ReviewComment {
+                summary: "Clean change.".to_string(),
+                body: "### Summary\n\nClean change.".to_string(),
+                overall_explanation: Some("### Summary\n\nClean change.".to_string()),
+                overall_confidence_score: None,
+                findings: vec![],
+                omitted_duplicate_count: 0,
+            },
+        ))),
+        calls: Mutex::new(0),
+    });
+    let state = Arc::new(ReviewStateStore::new(":memory:").await?);
+    let service = ReviewService::new(
+        config,
+        Arc::new(gitlab),
+        state.clone(),
+        runner,
+        1,
+        default_created_after(),
+    );
+
+    service.scan_once().await?;
+
+    let calls = inner.calls.lock().unwrap().clone();
+    assert!(!calls.iter().any(|call| call.ends_with(":thumbsup")));
+    let row = sqlx::query("SELECT result FROM review_state WHERE repo = ? AND iid = ?")
+        .bind("group/repo")
+        .bind(1_i64)
+        .fetch_one(state.pool())
+        .await?;
+    assert_eq!(row.try_get::<String, _>("result")?, "error");
+    Ok(())
+}
+
 async fn check_publication_failure(result: CodexResult) -> Result<()> {
     let config = test_config();
     let mut gitlab = InlineReviewGitLab::new(fake_gitlab(vec![mr(1, "sha1")]), vec![], vec![]);
@@ -28,7 +70,7 @@ async fn check_publication_failure(result: CodexResult) -> Result<()> {
         CodexResult::Pass { .. } => {
             gitlab.add_award_error = Some(config.review.thumbs_emoji.clone())
         }
-        CodexResult::Comment(_) => {
+        CodexResult::PassWithComment(_) | CodexResult::Comment(_) => {
             gitlab.create_note_error = Some("note publication failed".to_string())
         }
     }

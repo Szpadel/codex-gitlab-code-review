@@ -405,6 +405,7 @@ impl DevMergeRequest {
             iid: self.iid,
             state: Some("opened".to_string()),
             title: Some(self.title.clone()),
+            description: None,
             web_url: Some(format!(
                 "{}/-/merge_requests/{}",
                 project_web_url(repo_path),

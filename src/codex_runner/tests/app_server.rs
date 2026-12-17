@@ -67,17 +67,8 @@ async fn sparse_stream_events_flush_by_oldest_age_and_reset_the_batch_age() -> R
                     .expect("persist batch");
             }
         };
-        let stream = async {
-            if kind == RunHistoryKind::Review {
-                client
-                    .stream_review("thread", "turn", None, &mut persist_events, || async {})
-                    .await
-            } else {
-                client
-                    .stream_turn_message("thread", "turn", None, &mut persist_events, || async {})
-                    .await
-            }
-        };
+        let stream =
+            client.stream_turn_message("thread", "turn", None, &mut persist_events, || async {});
         assert!(
             tokio::time::timeout(Duration::from_secs(3), stream)
                 .await
@@ -236,7 +227,7 @@ async fn cancelled_stream_flushes_its_partial_batch_when_session_closes() -> Res
     );
     let result = tokio::time::timeout(
         Duration::from_millis(20),
-        runner.session_stream_review(&mut session, "thread", "turn"),
+        runner.session_stream_turn_message(&mut session, "thread", "turn"),
     )
     .await;
     assert!(result.is_err());

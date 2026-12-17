@@ -38,15 +38,67 @@ fn raw_response_usage_is_captured_with_cache_write_tokens() -> Result<()> {
 }
 
 #[test]
-fn parse_review_output_json_pass() -> Result<()> {
-    let text = r#"{"verdict":"pass","summary":"ok","comment_markdown":""}"#;
-    let result = parse_review_output(text)?;
-    match result {
+fn parse_review_output_pass_without_explanation_or_findings() -> Result<()> {
+    let text =
+        r#"{"findings":[],"overall_correctness":"patch is correct","overall_explanation":null}"#;
+    match parse_review_output(text)? {
         CodexResult::Pass { summary } => {
-            assert_eq!(summary, "ok");
+            assert_eq!(summary, "no issues found");
             Ok(())
         }
-        _ => bail!("expected pass"),
+        other => bail!("expected pass, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_review_output_pass_with_summary_and_skips_markdown_heading() -> Result<()> {
+    let text = json!({
+        "findings": [],
+        "overall_correctness": "patch is correct",
+        "overall_explanation": "### Summary\n\nAdds caching for product lookups."
+    })
+    .to_string();
+    match parse_review_output(&text)? {
+        CodexResult::PassWithComment(comment) => {
+            assert_eq!(comment.summary, "Adds caching for product lookups.");
+            assert!(comment.findings.is_empty());
+            assert_eq!(
+                comment.overall_explanation.as_deref(),
+                Some("### Summary\n\nAdds caching for product lookups.")
+            );
+            Ok(())
+        }
+        other => bail!("expected pass with comment, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_review_output_pass_with_non_blocking_finding() -> Result<()> {
+    let text = json!({
+        "findings": [
+            {
+                "title": "[nit] Drop unused alias",
+                "body": "The local variable is only read once.",
+                "code_location": {
+                    "absolute_file_path": "/work/repo/src/lib.rs",
+                    "line_range": { "start": 8, "end": 8 }
+                }
+            }
+        ],
+        "overall_correctness": "patch is correct",
+        "overall_explanation": "### Summary\n\nClean refactor with one nit."
+    })
+    .to_string();
+    match parse_review_output(&text)? {
+        CodexResult::PassWithComment(comment) => {
+            assert_eq!(comment.summary, "Clean refactor with one nit.");
+            assert_eq!(comment.findings.len(), 1);
+            assert_eq!(comment.findings[0].title, "[nit] Drop unused alias");
+            assert_eq!(comment.findings[0].priority, None);
+            assert_eq!(comment.findings[0].confidence_score, None);
+            Ok(())
+        }
+        other => bail!("expected pass with comment, got {other:?}"),
     }
 }
 
@@ -60,32 +112,21 @@ fn security_context_output_schema_is_strict_root_object() {
 }
 
 #[test]
-fn parse_review_output_json_comment() -> Result<()> {
-    let text = r#"{"verdict":"comment","summary":"needs changes","comment_markdown":"- fix"}"#;
-    let result = parse_review_output(text)?;
-    match result {
-        CodexResult::Comment(comment) => {
-            assert_eq!(comment.summary, "needs changes");
-            assert_eq!(comment.body, "- fix");
-            assert!(comment.findings.is_empty());
-            Ok(())
-        }
-        _ => bail!("expected comment"),
-    }
-}
-
-#[test]
-fn parse_review_output_fallback_comment() -> Result<()> {
-    let text = "Looks good overall\n\n- minor nit";
-    let result = parse_review_output(text)?;
-    match result {
-        CodexResult::Comment(comment) => {
-            assert_eq!(comment.summary, "Looks good overall");
-            assert_eq!(comment.body, text);
-            assert!(comment.findings.is_empty());
-            Ok(())
-        }
-        _ => bail!("expected comment"),
+fn parse_review_output_rejects_unstructured_and_invalid_payloads() {
+    for raw in [
+        "",
+        "Looks good overall\n\n- minor nit",
+        "```json\n{\"findings\":[],\"overall_correctness\":\"patch is correct\"}\n```",
+        "{}",
+        r#"{"verdict":"pass","summary":"ok","comment_markdown":""}"#,
+        r#"{"findings":[],"overall_explanation":"missing verdict"}"#,
+        r#"{"findings":[],"overall_correctness":"maybe","overall_explanation":null}"#,
+        r#"{"findings":[],"overall_correctness":"patch is incorrect","overall_explanation":null}"#,
+    ] {
+        assert!(
+            parse_review_output(raw).is_err(),
+            "expected error for {raw:?}"
+        );
     }
 }
 
@@ -94,10 +135,8 @@ fn parse_review_output_structured_findings_json() -> Result<()> {
     let text = r#"{
       "findings": [
         {
-          "title": "[P1] Use safer cache invalidation",
+          "title": "[blocker] Use safer cache invalidation",
           "body": "This can leave stale entries in the process cache.",
-          "confidence_score": 0.91,
-          "priority": 1,
           "code_location": {
             "absolute_file_path": "/work/repo/src/cache.rs",
             "line_range": { "start": 14, "end": 16 }
@@ -105,8 +144,7 @@ fn parse_review_output_structured_findings_json() -> Result<()> {
         }
       ],
       "overall_correctness": "patch is incorrect",
-      "overall_explanation": "The patch has one correctness issue.",
-      "overall_confidence_score": 0.88
+      "overall_explanation": "The patch has one correctness issue."
     }"#;
     let result = parse_review_output(text)?;
     match result {
@@ -119,7 +157,7 @@ fn parse_review_output_structured_findings_json() -> Result<()> {
             assert_eq!(comment.findings.len(), 1);
             assert_eq!(
                 comment.findings[0].title,
-                "[P1] Use safer cache invalidation"
+                "[blocker] Use safer cache invalidation"
             );
             assert_eq!(
                 comment.findings[0].code_location.absolute_file_path,
@@ -130,37 +168,7 @@ fn parse_review_output_structured_findings_json() -> Result<()> {
             assert!(comment.body.contains("Review comment:"));
             Ok(())
         }
-        _ => bail!("expected comment"),
-    }
-}
-
-#[test]
-fn parse_review_output_upstream_rendered_review_text() -> Result<()> {
-    let text = "The patch has one correctness issue.\n\nReview comment:\n\n- [P1] Use safer cache invalidation — /work/repo/src/cache.rs:14-16\n  This can leave stale entries in the process cache.";
-    let result = parse_review_output(text)?;
-    match result {
-        CodexResult::Comment(comment) => {
-            assert_eq!(comment.summary, "The patch has one correctness issue.");
-            assert_eq!(
-                comment.overall_explanation.as_deref(),
-                Some("The patch has one correctness issue.")
-            );
-            assert_eq!(comment.findings.len(), 1);
-            assert_eq!(
-                comment.findings[0].title,
-                "[P1] Use safer cache invalidation"
-            );
-            assert_eq!(
-                comment.findings[0].body,
-                "This can leave stale entries in the process cache."
-            );
-            assert_eq!(
-                comment.findings[0].code_location.absolute_file_path,
-                "/work/repo/src/cache.rs"
-            );
-            Ok(())
-        }
-        _ => bail!("expected comment"),
+        other => bail!("expected comment, got {other:?}"),
     }
 }
 

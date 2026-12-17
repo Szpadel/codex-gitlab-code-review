@@ -36,39 +36,33 @@ async fn run_review_with_fake_runtime_persists_gitlab_discovery_startup_warning(
     harness.push_app_server(ScriptedAppServer::from_requests(vec![
         ScriptedAppRequest::result("initialize", json!({})),
         ScriptedAppRequest::result("thread/start", json!({ "thread": { "id": "thread-1" } })),
-        ScriptedAppRequest::result(
-            "review/start",
-            json!({
-                "turn": { "id": "turn-1" },
-                "reviewThreadId": "thread-1",
-            }),
-        )
-        .with_after_response(vec![
-            ScriptedAppChunk::Json(json!({
-                "method": "turn/started",
-                "params": { "threadId": "thread-1", "turnId": "turn-1" }
-            })),
-            ScriptedAppChunk::Json(json!({
-                "method": "item/completed",
-                "params": {
-                    "threadId": "thread-1",
-                    "turnId": "turn-1",
-                    "item": {
-                        "id": "review-item-1",
-                        "type": "exitedReviewMode",
-                        "review": "{\"verdict\":\"pass\",\"summary\":\"ok\",\"comment_markdown\":\"\"}"
+        ScriptedAppRequest::result("turn/start", json!({ "turn": { "id": "turn-1" } }))
+            .with_after_response(vec![
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/started",
+                    "params": { "threadId": "thread-1", "turnId": "turn-1" }
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": "thread-1",
+                        "turnId": "turn-1",
+                        "item": {
+                            "id": "review-item-1",
+                            "type": "agentMessage",
+                            "text": "{\"findings\":[],\"overall_correctness\":\"patch is correct\",\"overall_explanation\":null}"
+                        }
                     }
-                }
-            })),
-            ScriptedAppChunk::Json(json!({
-                "method": "turn/completed",
-                "params": {
-                    "threadId": "thread-1",
-                    "turnId": "turn-1",
-                    "turn": { "status": "completed" }
-                }
-            })),
-        ]),
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": "thread-1",
+                        "turnId": "turn-1",
+                        "turn": { "status": "completed" }
+                    }
+                })),
+            ]),
     ]));
 
     let runner = test_runner_with_fake_runtime(

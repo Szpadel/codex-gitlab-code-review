@@ -1627,6 +1627,39 @@ impl ReviewRunContext {
         Ok(())
     }
 
+    async fn handle_pass_with_comment(
+        &self,
+        run: &ReviewRunIdentity<'_>,
+        mr: &MergeRequest,
+        inline_review_comments_enabled: bool,
+        review_project: &ResolvedReviewProject,
+        discussion_source: Option<&ReviewDiscussionSource>,
+        comment: ReviewComment,
+    ) -> Result<()> {
+        if self.bail_if_cancelled(run).await? {
+            return Ok(());
+        }
+        if self.config.review.dry_run {
+            info!(repo = run.repo, iid = run.iid, "dry run: skipping comment");
+        } else {
+            post_review_comment(PostReviewCommentRequest {
+                inline_review_comments_enabled,
+                lane: self.lane,
+                config: &self.config,
+                gitlab: self.gitlab.as_ref(),
+                bot_user_id: self.bot_user_id,
+                project: review_project,
+                repo: run.repo,
+                mr,
+                head_sha: run.head_sha,
+                comment: &comment,
+                discussion_source,
+            })
+            .await?;
+        }
+        self.handle_pass(run, comment.summary).await
+    }
+
     async fn handle_comment(
         &self,
         run: &ReviewRunIdentity<'_>,
@@ -1798,41 +1831,75 @@ impl ReviewRunContext {
             return Ok(());
         }
 
-        match result {
-            Ok(CodexResult::Pass { summary }) => {
-                if let Err(err) = self.handle_pass(&run_identity, summary).await {
-                    self.handle_error(&run_identity, err).await?;
-                }
+        self.finish_run_result(
+            &run_identity,
+            &mr,
+            inline_review_comments_enabled,
+            &review_project,
+            discussion_source.as_deref(),
+            result,
+        )
+        .await
+    }
+
+    async fn finish_run_result(
+        &self,
+        run_identity: &ReviewRunIdentity<'_>,
+        mr: &MergeRequest,
+        inline_review_comments_enabled: bool,
+        review_project: &ResolvedReviewProject,
+        discussion_source: Option<&ReviewDiscussionSource>,
+        result: Result<CodexResult>,
+    ) -> Result<()> {
+        let publish_result = match result {
+            Ok(CodexResult::Pass { summary }) => self.handle_pass(run_identity, summary).await,
+            Ok(CodexResult::PassWithComment(comment)) => {
+                self.handle_pass_with_comment(
+                    run_identity,
+                    mr,
+                    inline_review_comments_enabled,
+                    review_project,
+                    discussion_source,
+                    comment,
+                )
+                .await
             }
             Ok(CodexResult::Comment(comment)) => {
-                if let Err(err) = self
-                    .handle_comment(
-                        &run_identity,
-                        &mr,
-                        inline_review_comments_enabled,
-                        &review_project,
-                        discussion_source.as_deref(),
-                        comment,
-                    )
-                    .await
-                {
-                    self.handle_error(&run_identity, err).await?;
-                }
+                self.handle_comment(
+                    run_identity,
+                    mr,
+                    inline_review_comments_enabled,
+                    review_project,
+                    discussion_source,
+                    comment,
+                )
+                .await
             }
             Err(err) => {
-                if let Some(quota) = err.downcast_ref::<CodexQuotaExhausted>() {
-                    let quota = quota.clone();
-                    self.handle_quota_exhausted(&run_identity, &quota).await?;
-                } else if self.lane.is_security()
-                    && err.downcast_ref::<SecurityReviewContentFlagged>().is_some()
-                {
-                    self.handle_flagged(&run_identity, err).await?;
-                } else {
-                    self.handle_error(&run_identity, err).await?;
-                }
+                return self.handle_run_failure(run_identity, err).await;
             }
+        };
+        if let Err(err) = publish_result {
+            self.handle_error(run_identity, err).await?;
         }
         Ok(())
+    }
+
+    async fn handle_run_failure(
+        &self,
+        run_identity: &ReviewRunIdentity<'_>,
+        err: Error,
+    ) -> Result<()> {
+        if let Some(quota) = err.downcast_ref::<CodexQuotaExhausted>() {
+            let quota = quota.clone();
+            self.handle_quota_exhausted(run_identity, &quota).await
+        } else if self.lane.is_security()
+            && err.downcast_ref::<SecurityReviewContentFlagged>().is_some()
+        {
+            self.handle_flagged(run_identity, err).await
+        } else {
+            self.handle_error(run_identity, err).await
+        }
     }
 }
 

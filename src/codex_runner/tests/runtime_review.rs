@@ -37,36 +37,33 @@ async fn review_deduplication_reuses_app_server_and_filters_original_findings() 
     harness.push_app_server(ScriptedAppServer::from_requests(vec![
         ScriptedAppRequest::result("initialize", json!({})),
         ScriptedAppRequest::result("thread/start", json!({ "thread": { "id": "review-thread" } })),
-        ScriptedAppRequest::result(
-            "review/start",
-            json!({ "turn": { "id": "review-turn" }, "reviewThreadId": "review-thread" }),
-        )
-        .with_after_response(vec![
-            ScriptedAppChunk::Json(json!({
-                "method": "turn/started",
-                "params": { "threadId": "review-thread", "turnId": "review-turn" }
-            })),
-            ScriptedAppChunk::Json(json!({
-                "method": "item/completed",
-                "params": {
-                    "threadId": "review-thread",
-                    "turnId": "review-turn",
-                    "item": {
-                        "id": "review-item",
-                        "type": "exitedReviewMode",
-                        "review": review_output
+        ScriptedAppRequest::result("turn/start", json!({ "turn": { "id": "review-turn" } }))
+            .with_after_response(vec![
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/started",
+                    "params": { "threadId": "review-thread", "turnId": "review-turn" }
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": "review-thread",
+                        "turnId": "review-turn",
+                        "item": {
+                            "id": "review-item",
+                            "type": "agentMessage",
+                            "text": review_output
+                        }
                     }
-                }
-            })),
-            ScriptedAppChunk::Json(json!({
-                "method": "turn/completed",
-                "params": {
-                    "threadId": "review-thread",
-                    "turnId": "review-turn",
-                    "turn": { "status": "completed" }
-                }
-            })),
-        ]),
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": "review-thread",
+                        "turnId": "review-turn",
+                        "turn": { "status": "completed" }
+                    }
+                })),
+            ]),
         ScriptedAppRequest::result("thread/start", json!({ "thread": { "id": "dedup-thread" } })),
         ScriptedAppRequest::result("turn/start", json!({ "turn": { "id": "dedup-turn" } }))
             .with_after_response(vec![
@@ -101,6 +98,23 @@ async fn review_deduplication_reuses_app_server_and_filters_original_findings() 
                 })),
             ]),
     ]));
+    harness.push_exec_output(
+        ExecContainerCommandRequest {
+            container_id: "app-1".to_string(),
+            command: auxiliary_git_exec_command(&[
+                "merge-base".to_string(),
+                "HEAD".to_string(),
+                "main".to_string(),
+            ]),
+            cwd: Some("/work/repo/fork/source".to_string()),
+            env: None,
+        },
+        ContainerExecOutput {
+            exit_code: 0,
+            stdout: "merge-base-sha\n".to_string(),
+            stderr: String::new(),
+        },
+    );
     harness.push_exec_output(
         ExecContainerCommandRequest {
             container_id: "app-1".to_string(),
@@ -204,44 +218,205 @@ async fn review_deduplication_reuses_app_server_and_filters_original_findings() 
     Ok(())
 }
 #[tokio::test]
+async fn review_deduplication_preserves_pass_with_comment_for_non_blocking_findings() -> Result<()>
+{
+    let review_output = json!({
+        "findings": [
+            {
+                "title": "[nit] Already noted",
+                "body": "Drop extra clone.",
+                "code_location": {
+                    "absolute_file_path": "/work/repo/group/repo/src/lib.rs",
+                    "line_range": { "start": 4, "end": 4 }
+                }
+            },
+            {
+                "title": "[nit] Fresh nit",
+                "body": "Inline single-use binding.",
+                "code_location": {
+                    "absolute_file_path": "/work/repo/group/repo/src/lib.rs",
+                    "line_range": { "start": 12, "end": 12 }
+                }
+            }
+        ],
+        "overall_correctness": "patch is correct",
+        "overall_explanation": "### Summary\n\nLooks clean."
+    })
+    .to_string();
+    let harness = Arc::new(FakeRunnerHarness::default());
+    harness.push_app_server(ScriptedAppServer::from_requests(vec![
+        ScriptedAppRequest::result("initialize", json!({})),
+        ScriptedAppRequest::result("thread/start", json!({ "thread": { "id": "review-thread" } })),
+        ScriptedAppRequest::result("turn/start", json!({ "turn": { "id": "review-turn" } }))
+            .with_after_response(vec![
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/started",
+                    "params": { "threadId": "review-thread", "turnId": "review-turn" }
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": "review-thread",
+                        "turnId": "review-turn",
+                        "item": {
+                            "id": "review-item",
+                            "type": "agentMessage",
+                            "text": review_output
+                        }
+                    }
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": "review-thread",
+                        "turnId": "review-turn",
+                        "turn": { "status": "completed" }
+                    }
+                })),
+            ]),
+        ScriptedAppRequest::result("thread/start", json!({ "thread": { "id": "dedup-thread" } })),
+        ScriptedAppRequest::result("turn/start", json!({ "turn": { "id": "dedup-turn" } }))
+            .with_after_response(vec![
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/started",
+                    "params": { "threadId": "dedup-thread", "turnId": "dedup-turn" }
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": "dedup-thread",
+                        "turnId": "dedup-turn",
+                        "item": {
+                            "id": "dedup-item",
+                            "type": "agentMessage",
+                            "text": "{\"duplicates\":[{\"finding_id\":\"finding-0\",\"discussion_id\":\"discussion-1\"}]}"
+                        }
+                    }
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": "dedup-thread",
+                        "turnId": "dedup-turn",
+                        "turn": { "status": "completed" }
+                    }
+                })),
+            ]),
+    ]));
+    harness.push_exec_output(
+        ExecContainerCommandRequest {
+            container_id: "app-1".to_string(),
+            command: auxiliary_git_exec_command(&[
+                "merge-base".to_string(),
+                "HEAD".to_string(),
+                "main".to_string(),
+            ]),
+            cwd: Some("/work/repo/group/repo".to_string()),
+            env: None,
+        },
+        ContainerExecOutput {
+            exit_code: 0,
+            stdout: "merge-base-sha\n".to_string(),
+            stderr: String::new(),
+        },
+    );
+
+    let runner =
+        test_runner_with_fake_runtime(test_codex_config(), false, Arc::clone(&harness), None).await;
+    let mut ctx = review_context_with_target_branch(Some("main"));
+    ctx.additional_developer_instructions = Some("Use blocker/should/nit.".to_string());
+    ctx.mr.description = Some("Refactors helper.".to_string());
+    ctx.discussion_source = Some(Arc::new(ReviewDiscussionSource::from_discussions(
+        vec![MergeRequestDiscussion {
+            id: "discussion-1".to_string(),
+            individual_note: false,
+            notes: vec![DiscussionNote {
+                id: 1,
+                body: "[nit] Already noted".to_string(),
+                author: GitLabUser {
+                    id: 7,
+                    username: None,
+                    name: None,
+                },
+                system: false,
+                in_reply_to_id: None,
+                created_at: None,
+            }],
+        }],
+        7,
+        "<!-- codex-review-finding:sha=".to_string(),
+        vec!["<!-- codex-review-finding:sha=".to_string()],
+    )));
+
+    let CodexResult::PassWithComment(comment) = runner.run_review(ctx).await? else {
+        bail!("expected pass with comment result");
+    };
+    assert_eq!(comment.omitted_duplicate_count, 1);
+    assert_eq!(comment.findings.len(), 1);
+    assert_eq!(comment.findings[0].title, "[nit] Fresh nit");
+    assert_eq!(comment.summary, "Looks clean.");
+
+    let requests = harness.app_protocol_requests();
+    let review_thread = requests
+        .iter()
+        .find(|request| request["method"] == "thread/start")
+        .expect("review thread/start");
+    assert!(
+        review_thread["params"]["developerInstructions"]
+            .as_str()
+            .is_some_and(|text| text.contains("Use blocker/should/nit."))
+    );
+    let review_turn = requests
+        .iter()
+        .find(|request| request["method"] == "turn/start")
+        .expect("review turn/start");
+    assert_eq!(
+        review_turn["params"]["outputSchema"],
+        DockerCodexRunner::general_review_output_schema()
+    );
+    assert!(
+        review_turn["params"]["input"][0]["text"]
+            .as_str()
+            .is_some_and(
+                |text| text.contains("Refactors helper.") && text.contains("merge-base-sha")
+            )
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn run_review_with_fake_runtime_starts_browser_and_returns_comment() -> Result<()> {
     let harness = Arc::new(FakeRunnerHarness::default());
     harness.push_app_server(ScriptedAppServer::from_requests(vec![
         ScriptedAppRequest::result("initialize", json!({})),
         ScriptedAppRequest::result("thread/start", json!({ "thread": { "id": "thread-1" } })),
-        ScriptedAppRequest::result(
-            "review/start",
-            json!({
-                "turn": { "id": "turn-1" },
-                "reviewThreadId": "thread-1",
-            }),
-        )
-        .with_after_response(vec![
-            ScriptedAppChunk::Json(json!({
-                "method": "turn/started",
-                "params": { "threadId": "thread-1", "turnId": "turn-1" }
-            })),
-            ScriptedAppChunk::Json(json!({
-                "method": "item/completed",
-                "params": {
-                    "threadId": "thread-1",
-                    "turnId": "turn-1",
-                    "item": {
-                        "id": "review-item-1",
-                        "type": "exitedReviewMode",
-                        "review": "{\"verdict\":\"comment\",\"summary\":\"needs changes\",\"comment_markdown\":\"- fix it\"}"
+        ScriptedAppRequest::result("turn/start", json!({ "turn": { "id": "turn-1" } }))
+            .with_after_response(vec![
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/started",
+                    "params": { "threadId": "thread-1", "turnId": "turn-1" }
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": "thread-1",
+                        "turnId": "turn-1",
+                        "item": {
+                            "id": "review-item-1",
+                            "type": "agentMessage",
+                            "text": "{\"findings\":[],\"overall_correctness\":\"patch is incorrect\",\"overall_explanation\":\"- fix it\"}"
+                        }
                     }
-                }
-            })),
-            ScriptedAppChunk::Json(json!({
-                "method": "turn/completed",
-                "params": {
-                    "threadId": "thread-1",
-                    "turnId": "turn-1",
-                    "turn": { "status": "completed" }
-                }
-            })),
-        ]),
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": "thread-1",
+                        "turnId": "turn-1",
+                        "turn": { "status": "completed" }
+                    }
+                })),
+            ]),
     ]));
 
     let mut codex = test_codex_config();
@@ -255,7 +430,7 @@ async fn run_review_with_fake_runtime_starts_browser_and_returns_comment() -> Re
 
     match result {
         CodexResult::Comment(comment) => {
-            assert_eq!(comment.summary, "needs changes");
+            assert_eq!(comment.summary, "- fix it");
             assert_eq!(comment.body, "- fix it");
         }
         _ => bail!("expected comment result"),
@@ -300,7 +475,7 @@ async fn run_review_with_fake_runtime_starts_browser_and_returns_comment() -> Re
             "initialize".to_string(),
             "initialized".to_string(),
             "thread/start".to_string(),
-            "review/start".to_string(),
+            "turn/start".to_string(),
         ]
     );
     assert_eq!(harness.removed_containers(), vec!["app-1", "browser-1"]);
@@ -313,30 +488,24 @@ async fn run_review_with_fake_runtime_persists_failed_turn_error() -> Result<()>
     harness.push_app_server(ScriptedAppServer::from_requests(vec![
         ScriptedAppRequest::result("initialize", json!({})),
         ScriptedAppRequest::result("thread/start", json!({ "thread": { "id": "thread-1" } })),
-        ScriptedAppRequest::result(
-            "review/start",
-            json!({
-                "turn": { "id": "turn-1" },
-                "reviewThreadId": "thread-1",
-            }),
-        )
-        .with_after_response(vec![
-            ScriptedAppChunk::Json(json!({
-                "method": "turn/started",
-                "params": { "threadId": "thread-1", "turnId": "turn-1" }
-            })),
-            ScriptedAppChunk::Json(json!({
-                "method": "turn/completed",
-                "params": {
-                    "threadId": "thread-1",
-                    "turnId": "turn-1",
-                    "turn": {
-                        "status": "failed",
-                        "error": { "message": "model stream closed before final response" }
+        ScriptedAppRequest::result("turn/start", json!({ "turn": { "id": "turn-1" } }))
+            .with_after_response(vec![
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/started",
+                    "params": { "threadId": "thread-1", "turnId": "turn-1" }
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": "thread-1",
+                        "turnId": "turn-1",
+                        "turn": {
+                            "status": "failed",
+                            "error": { "message": "model stream closed before final response" }
+                        }
                     }
-                }
-            })),
-        ]),
+                })),
+            ]),
     ]));
     let runner =
         test_runner_with_fake_runtime(test_codex_config(), false, Arc::clone(&harness), None).await;
@@ -388,39 +557,33 @@ async fn run_review_with_fake_runtime_initializes_before_composer_install() -> R
     harness.push_app_server(ScriptedAppServer::from_requests(vec![
         ScriptedAppRequest::result("initialize", json!({})),
         ScriptedAppRequest::result("thread/start", json!({ "thread": { "id": "thread-1" } })),
-        ScriptedAppRequest::result(
-            "review/start",
-            json!({
-                "turn": { "id": "turn-1" },
-                "reviewThreadId": "thread-1",
-            }),
-        )
-        .with_after_response(vec![
-            ScriptedAppChunk::Json(json!({
-                "method": "turn/started",
-                "params": { "threadId": "thread-1", "turnId": "turn-1" }
-            })),
-            ScriptedAppChunk::Json(json!({
-                "method": "item/completed",
-                "params": {
-                    "threadId": "thread-1",
-                    "turnId": "turn-1",
-                    "item": {
-                        "id": "review-item-1",
-                        "type": "exitedReviewMode",
-                        "review": "{\"verdict\":\"pass\",\"summary\":\"ok\",\"comment_markdown\":\"\"}"
+        ScriptedAppRequest::result("turn/start", json!({ "turn": { "id": "turn-1" } }))
+            .with_after_response(vec![
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/started",
+                    "params": { "threadId": "thread-1", "turnId": "turn-1" }
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": "thread-1",
+                        "turnId": "turn-1",
+                        "item": {
+                            "id": "review-item-1",
+                            "type": "agentMessage",
+                            "text": "{\"findings\":[],\"overall_correctness\":\"patch is correct\",\"overall_explanation\":null}"
+                        }
                     }
-                }
-            })),
-            ScriptedAppChunk::Json(json!({
-                "method": "turn/completed",
-                "params": {
-                    "threadId": "thread-1",
-                    "turnId": "turn-1",
-                    "turn": { "status": "completed" }
-                }
-            })),
-        ]),
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": "thread-1",
+                        "turnId": "turn-1",
+                        "turn": { "status": "completed" }
+                    }
+                })),
+            ]),
     ]));
     harness.push_exec_output(
         ExecContainerCommandRequest {
@@ -582,39 +745,33 @@ async fn run_review_with_fake_runtime_mounts_work_tmpfs_when_enabled() -> Result
     harness.push_app_server(ScriptedAppServer::from_requests(vec![
         ScriptedAppRequest::result("initialize", json!({})),
         ScriptedAppRequest::result("thread/start", json!({ "thread": { "id": "thread-1" } })),
-        ScriptedAppRequest::result(
-            "review/start",
-            json!({
-                "turn": { "id": "turn-1" },
-                "reviewThreadId": "thread-1",
-            }),
-        )
-        .with_after_response(vec![
-            ScriptedAppChunk::Json(json!({
-                "method": "turn/started",
-                "params": { "threadId": "thread-1", "turnId": "turn-1" }
-            })),
-            ScriptedAppChunk::Json(json!({
-                "method": "item/completed",
-                "params": {
-                    "threadId": "thread-1",
-                    "turnId": "turn-1",
-                    "item": {
-                        "id": "review-item-1",
-                        "type": "exitedReviewMode",
-                        "review": "{\"verdict\":\"pass\",\"summary\":\"ok\",\"comment_markdown\":\"\"}"
+        ScriptedAppRequest::result("turn/start", json!({ "turn": { "id": "turn-1" } }))
+            .with_after_response(vec![
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/started",
+                    "params": { "threadId": "thread-1", "turnId": "turn-1" }
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": "thread-1",
+                        "turnId": "turn-1",
+                        "item": {
+                            "id": "review-item-1",
+                            "type": "agentMessage",
+                            "text": "{\"findings\":[],\"overall_correctness\":\"patch is correct\",\"overall_explanation\":null}"
+                        }
                     }
-                }
-            })),
-            ScriptedAppChunk::Json(json!({
-                "method": "turn/completed",
-                "params": {
-                    "threadId": "thread-1",
-                    "turnId": "turn-1",
-                    "turn": { "status": "completed" }
-                }
-            })),
-        ]),
+                })),
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": "thread-1",
+                        "turnId": "turn-1",
+                        "turn": { "status": "completed" }
+                    }
+                })),
+            ]),
     ]));
 
     let mut codex = test_codex_config();
@@ -920,18 +1077,12 @@ async fn run_review_with_fake_runtime_enriches_app_server_stdout_close_with_diag
     harness.push_app_server(ScriptedAppServer::from_requests(vec![
         ScriptedAppRequest::result("initialize", json!({})),
         ScriptedAppRequest::result("thread/start", json!({ "thread": { "id": "thread-1" } })),
-        ScriptedAppRequest::result(
-            "review/start",
-            json!({
-                "turn": { "id": "turn-1" },
-                "reviewThreadId": "thread-1",
-            }),
-        )
-        .with_after_response(vec![ScriptedAppChunk::Json(json!({
-            "method": "turn/started",
-            "params": { "threadId": "thread-1", "turnId": "turn-1" }
-        }))])
-        .close_output_after(),
+        ScriptedAppRequest::result("turn/start", json!({ "turn": { "id": "turn-1" } }))
+            .with_after_response(vec![ScriptedAppChunk::Json(json!({
+                "method": "turn/started",
+                "params": { "threadId": "thread-1", "turnId": "turn-1" }
+            }))])
+            .close_output_after(),
     ]));
     harness.set_app_server_diagnostics(
         "app-1",

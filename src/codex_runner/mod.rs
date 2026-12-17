@@ -137,7 +137,17 @@ pub struct ReviewComment {
 #[derive(Debug, Clone)]
 pub enum CodexResult {
     Pass { summary: String },
+    PassWithComment(ReviewComment),
     Comment(ReviewComment),
+}
+
+impl CodexResult {
+    pub(crate) fn comment_mut(&mut self) -> Option<&mut ReviewComment> {
+        match self {
+            Self::Pass { .. } => None,
+            Self::PassWithComment(comment) | Self::Comment(comment) => Some(comment),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

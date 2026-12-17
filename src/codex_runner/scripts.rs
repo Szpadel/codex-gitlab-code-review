@@ -701,6 +701,7 @@ mod tests {
                 iid: 11,
                 state: Some("opened".to_string()),
                 title: Some("Title".to_string()),
+                description: None,
                 web_url: Some(
                     "https://gitlab.example.com/group/repo/-/merge_requests/11".to_string(),
                 ),

@@ -1,17 +1,10 @@
-//! Parsing and rendering of Codex review output (structured JSON with rendered-text fallbacks).
+//! Parsing and rendering of structured JSON Codex review output.
 
 use super::{CodexResult, ReviewComment};
 use crate::review_finding::{ReviewCodeLocation, ReviewFinding, ReviewLineRange};
 use crate::review_lane::ReviewLane;
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct CodexOutput {
-    verdict: String,
-    summary: String,
-    comment_markdown: String,
-}
 
 #[derive(Debug, Deserialize)]
 struct ReviewOutputPayload {
@@ -62,60 +55,20 @@ pub(crate) fn parse_review_output_for_lane(
     min_confidence_score: Option<f32>,
 ) -> Result<CodexResult> {
     let trimmed = text.trim();
+    let label = if lane.is_security() {
+        "security review"
+    } else {
+        "review"
+    };
     if trimmed.is_empty() {
-        if lane.is_security() {
-            bail!("security review output must be a structured JSON object");
-        }
-        return Ok(CodexResult::Pass {
-            summary: "no issues found".to_string(),
-        });
+        bail!("{label} output must be a structured JSON object");
     }
-
-    if lane.is_security() {
-        let parsed = serde_json::from_str::<ReviewOutputPayload>(trimmed)
-            .map_err(|_| anyhow!("security review output must be a structured JSON object"))?;
-        if !review_output_payload_looks_structured(&parsed) {
-            bail!("security review output must be a structured JSON object");
-        }
-        return parse_structured_review_output(parsed, lane, min_confidence_score);
+    let parsed = serde_json::from_str::<ReviewOutputPayload>(trimmed)
+        .map_err(|_| anyhow!("{label} output must be a structured JSON object"))?;
+    if !review_output_payload_looks_structured(&parsed) {
+        bail!("{label} output must be a structured JSON object");
     }
-
-    if let Some(json_text) = extract_json_block(trimmed)
-        && let Ok(parsed) = serde_json::from_str::<ReviewOutputPayload>(&json_text)
-        && review_output_payload_looks_structured(&parsed)
-    {
-        return parse_structured_review_output(parsed, lane, min_confidence_score);
-    }
-
-    if let Some(json_text) = extract_json_block(trimmed)
-        && let Ok(parsed) = serde_json::from_str::<CodexOutput>(&json_text)
-    {
-        return match parsed.verdict.as_str() {
-            "pass" => Ok(CodexResult::Pass {
-                summary: parsed.summary,
-            }),
-            "comment" => Ok(CodexResult::Comment(ReviewComment {
-                summary: parsed.summary,
-                overall_explanation: None,
-                overall_confidence_score: None,
-                findings: Vec::new(),
-                body: parsed.comment_markdown,
-                omitted_duplicate_count: 0,
-            })),
-            other => Err(anyhow!("unknown verdict: {other}")),
-        };
-    }
-
-    Ok(CodexResult::Comment(parse_rendered_review_comment(trimmed)))
-}
-
-pub(crate) fn extract_json_block(text: &str) -> Option<String> {
-    let start = text.find('{')?;
-    let end = text.rfind('}')?;
-    if end < start {
-        return None;
-    }
-    Some(text[start..=end].to_string())
+    parse_structured_review_output(parsed, lane, min_confidence_score)
 }
 
 fn parse_structured_review_output(
@@ -124,63 +77,90 @@ fn parse_structured_review_output(
     min_confidence_score: Option<f32>,
 ) -> Result<CodexResult> {
     let original_findings_count = parsed.findings.len();
-    if lane.is_security()
-        && parsed
-            .findings
-            .iter()
-            .any(|finding| finding.confidence_score.is_none())
-    {
-        bail!("security review findings must include confidence_score");
-    }
-    if lane.is_security()
-        && parsed.findings.iter().any(|finding| {
-            !matches!(
-                finding.confidence_score,
-                Some(score) if score.is_finite() && (0.0..=1.0).contains(&score)
-            )
-        })
-    {
-        bail!("security review findings must use confidence_score values between 0.0 and 1.0");
-    }
-
     let findings = parsed
         .findings
         .into_iter()
-        .map(|finding| ReviewFinding {
-            title: finding.title,
-            body: finding.body,
-            confidence_score: finding.confidence_score,
-            priority: finding.priority,
-            code_location: ReviewCodeLocation {
-                absolute_file_path: finding.code_location.absolute_file_path,
-                line_range: ReviewLineRange {
-                    start: finding.code_location.line_range.start,
-                    end: finding.code_location.line_range.end,
-                },
-            },
-        })
+        .map(into_review_finding)
         .collect::<Vec<_>>();
     let overall_explanation = parsed.overall_explanation.and_then(trim_to_option);
     let overall_confidence_score = parsed.overall_confidence_score;
-    let findings = if lane.is_security() {
-        let threshold = validated_security_min_confidence_score(
+    let overall_correctness = parsed.overall_correctness.as_deref();
+
+    if lane.is_security() {
+        build_security_review_result(
+            findings,
+            original_findings_count,
+            overall_correctness,
+            overall_explanation,
+            overall_confidence_score,
             min_confidence_score,
-            "security review min_confidence_score",
-        )?;
-        findings
-            .into_iter()
-            .filter(|finding| finding.confidence_score.unwrap_or(0.0) >= threshold)
-            .collect::<Vec<_>>()
+        )
     } else {
-        findings
-    };
-    if findings.is_empty() && lane.is_security() {
-        if parsed.overall_correctness.is_none() {
+        build_general_review_result(
+            findings,
+            overall_correctness,
+            overall_explanation,
+            overall_confidence_score,
+        )
+    }
+}
+
+fn into_review_finding(finding: ReviewFindingPayload) -> ReviewFinding {
+    ReviewFinding {
+        title: finding.title,
+        body: finding.body,
+        confidence_score: finding.confidence_score,
+        priority: finding.priority,
+        code_location: ReviewCodeLocation {
+            absolute_file_path: finding.code_location.absolute_file_path,
+            line_range: ReviewLineRange {
+                start: finding.code_location.line_range.start,
+                end: finding.code_location.line_range.end,
+            },
+        },
+    }
+}
+
+fn validate_security_findings(findings: &[ReviewFinding]) -> Result<()> {
+    if findings
+        .iter()
+        .any(|finding| finding.confidence_score.is_none())
+    {
+        bail!("security review findings must include confidence_score");
+    }
+    if findings.iter().any(|finding| {
+        !matches!(
+            finding.confidence_score,
+            Some(score) if score.is_finite() && (0.0..=1.0).contains(&score)
+        )
+    }) {
+        bail!("security review findings must use confidence_score values between 0.0 and 1.0");
+    }
+    Ok(())
+}
+
+fn build_security_review_result(
+    findings: Vec<ReviewFinding>,
+    original_findings_count: usize,
+    overall_correctness: Option<&str>,
+    overall_explanation: Option<String>,
+    overall_confidence_score: Option<f32>,
+    min_confidence_score: Option<f32>,
+) -> Result<CodexResult> {
+    validate_security_findings(&findings)?;
+    let threshold = validated_security_min_confidence_score(
+        min_confidence_score,
+        "security review min_confidence_score",
+    )?;
+    let findings = findings
+        .into_iter()
+        .filter(|finding| finding.confidence_score.unwrap_or(0.0) >= threshold)
+        .collect::<Vec<_>>();
+    if findings.is_empty() {
+        if overall_correctness.is_none() {
             bail!("security review output must include overall_correctness");
         }
-        if parsed.overall_correctness.as_deref() == Some("patch is incorrect")
-            && original_findings_count == 0
-        {
+        if overall_correctness == Some("patch is incorrect") && original_findings_count == 0 {
             bail!("security review marked patch incorrect without confirmed findings");
         }
         return Ok(CodexResult::Pass {
@@ -188,25 +168,62 @@ fn parse_structured_review_output(
                 .unwrap_or_else(|| "no confirmed security issues found".to_string()),
         });
     }
-    if findings.is_empty()
-        && parsed
-            .overall_correctness
-            .as_deref()
-            .is_some_and(|value| value == "patch is correct")
-    {
-        return Ok(CodexResult::Pass {
-            summary: overall_explanation.unwrap_or_else(|| "no issues found".to_string()),
-        });
+    Ok(CodexResult::Comment(build_review_comment(
+        overall_explanation,
+        overall_confidence_score,
+        findings,
+    )))
+}
+
+fn build_general_review_result(
+    findings: Vec<ReviewFinding>,
+    overall_correctness: Option<&str>,
+    overall_explanation: Option<String>,
+    overall_confidence_score: Option<f32>,
+) -> Result<CodexResult> {
+    match overall_correctness {
+        Some("patch is correct") => {
+            if findings.is_empty() && overall_explanation.is_none() {
+                Ok(CodexResult::Pass {
+                    summary: "no issues found".to_string(),
+                })
+            } else {
+                Ok(CodexResult::PassWithComment(build_review_comment(
+                    overall_explanation,
+                    overall_confidence_score,
+                    findings,
+                )))
+            }
+        }
+        Some("patch is incorrect") => {
+            if findings.is_empty() && overall_explanation.is_none() {
+                bail!("review marked patch incorrect without findings or explanation");
+            }
+            Ok(CodexResult::Comment(build_review_comment(
+                overall_explanation,
+                overall_confidence_score,
+                findings,
+            )))
+        }
+        Some(other) => bail!("review output has unknown overall_correctness: {other}"),
+        None => bail!("review output must include overall_correctness"),
     }
+}
+
+fn build_review_comment(
+    overall_explanation: Option<String>,
+    overall_confidence_score: Option<f32>,
+    findings: Vec<ReviewFinding>,
+) -> ReviewComment {
     let body = render_review_comment_body(overall_explanation.as_deref(), &findings);
-    Ok(CodexResult::Comment(ReviewComment {
+    ReviewComment {
         summary: summary_from_text(body.as_str()),
         overall_explanation,
         overall_confidence_score,
         findings,
         body,
         omitted_duplicate_count: 0,
-    }))
+    }
 }
 
 pub(super) fn validated_security_min_confidence_score(
@@ -228,88 +245,6 @@ fn review_output_payload_looks_structured(payload: &ReviewOutputPayload) -> bool
             .as_deref()
             .is_some_and(|value| !value.trim().is_empty())
         || payload.overall_correctness.is_some()
-}
-
-fn parse_rendered_review_comment(text: &str) -> ReviewComment {
-    let lines = text.lines().collect::<Vec<_>>();
-    let header_idx = lines.iter().position(|line| {
-        let trimmed = line.trim();
-        trimmed == SINGLE_REVIEW_HEADER || trimmed == MULTI_REVIEW_HEADER
-    });
-
-    let (overall_explanation, findings) = if let Some(header_idx) = header_idx {
-        let explanation = lines[..header_idx].join("\n");
-        let findings = parse_rendered_review_findings(&lines[(header_idx + 1)..]);
-        (trim_to_option(explanation), findings)
-    } else {
-        (trim_to_option(text.to_string()), Vec::new())
-    };
-
-    ReviewComment {
-        summary: summary_from_text(text),
-        overall_explanation,
-        overall_confidence_score: None,
-        findings,
-        body: text.to_string(),
-        omitted_duplicate_count: 0,
-    }
-}
-
-fn parse_rendered_review_findings(lines: &[&str]) -> Vec<ReviewFinding> {
-    let mut findings = Vec::new();
-    let mut idx = 0;
-    while idx < lines.len() {
-        let line = lines[idx];
-        if !line.starts_with("- ") {
-            idx += 1;
-            continue;
-        }
-
-        let Some((title, location)) = line[2..].rsplit_once(" — ") else {
-            idx += 1;
-            continue;
-        };
-        let Some(code_location) = parse_rendered_location(location) else {
-            idx += 1;
-            continue;
-        };
-
-        idx += 1;
-        let mut body_lines = Vec::new();
-        while idx < lines.len() {
-            let current = lines[idx];
-            if current.starts_with("- ") {
-                break;
-            }
-            if let Some(stripped) = current.strip_prefix("  ") {
-                body_lines.push(stripped);
-            } else if current.trim().is_empty() {
-                body_lines.push("");
-            }
-            idx += 1;
-        }
-
-        findings.push(ReviewFinding {
-            title: title.trim().to_string(),
-            body: body_lines.join("\n").trim().to_string(),
-            confidence_score: None,
-            priority: None,
-            code_location,
-        });
-    }
-    findings
-}
-
-fn parse_rendered_location(text: &str) -> Option<ReviewCodeLocation> {
-    let (path, range) = text.rsplit_once(':')?;
-    let (start, end) = range.split_once('-')?;
-    Some(ReviewCodeLocation {
-        absolute_file_path: path.to_string(),
-        line_range: ReviewLineRange {
-            start: start.parse().ok()?,
-            end: end.parse().ok()?,
-        },
-    })
 }
 
 fn render_review_comment_body(
@@ -359,11 +294,23 @@ fn render_review_findings_block(findings: &[ReviewFinding]) -> String {
 }
 
 fn summary_from_text(text: &str) -> String {
-    text.lines()
-        .find(|line| !line.trim().is_empty())
+    let mut first_non_empty = None;
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        first_non_empty.get_or_insert(line);
+        if !is_markdown_heading_line(line) {
+            return line.to_string();
+        }
+    }
+    first_non_empty
+        .map(|line| line.trim_start_matches('#').trim())
+        .filter(|line| !line.is_empty())
         .unwrap_or("Codex review")
-        .trim()
         .to_string()
+}
+
+fn is_markdown_heading_line(line: &str) -> bool {
+    let rest = line.trim_start_matches('#');
+    rest.len() < line.len() && rest.starts_with(char::is_whitespace)
 }
 
 fn trim_to_option(value: String) -> Option<String> {

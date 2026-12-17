@@ -1189,6 +1189,7 @@ pub(super) fn mr_with_created_at(iid: u64, sha: &str, created_at: DateTime<Utc>)
         iid,
         state: Some("opened".to_string()),
         title: None,
+        description: None,
         web_url: None,
         draft: false,
         created_at: Some(created_at),

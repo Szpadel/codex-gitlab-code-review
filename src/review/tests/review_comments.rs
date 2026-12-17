@@ -168,39 +168,33 @@ async fn scan_once_with_fake_runtime_runner_posts_review_comment() -> Result<()>
             "thread/start",
             serde_json::json!({ "thread": { "id": "thread-41" } }),
         ),
-        ScriptedAppRequest::result(
-            "review/start",
-            serde_json::json!({
-                "turn": { "id": "turn-41" },
-                "reviewThreadId": "thread-41",
-            }),
-        )
-        .with_after_response(vec![
-            ScriptedAppChunk::Json(serde_json::json!({
-                "method": "turn/started",
-                "params": { "threadId": "thread-41", "turnId": "turn-41" }
-            })),
-            ScriptedAppChunk::Json(serde_json::json!({
-                "method": "item/completed",
-                "params": {
-                    "threadId": "thread-41",
-                    "turnId": "turn-41",
-                    "item": {
-                        "id": "review-item-41",
-                        "type": "exitedReviewMode",
-                        "review": "{\"verdict\":\"comment\",\"summary\":\"needs changes\",\"comment_markdown\":\"- scan-level check\"}"
+        ScriptedAppRequest::result("turn/start", serde_json::json!({ "turn": { "id": "turn-41" } }))
+            .with_after_response(vec![
+                ScriptedAppChunk::Json(serde_json::json!({
+                    "method": "turn/started",
+                    "params": { "threadId": "thread-41", "turnId": "turn-41" }
+                })),
+                ScriptedAppChunk::Json(serde_json::json!({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": "thread-41",
+                        "turnId": "turn-41",
+                        "item": {
+                            "id": "review-item-41",
+                            "type": "agentMessage",
+                            "text": "{\"findings\":[],\"overall_correctness\":\"patch is incorrect\",\"overall_explanation\":\"- scan-level check\"}"
+                        }
                     }
-                }
-            })),
-            ScriptedAppChunk::Json(serde_json::json!({
-                "method": "turn/completed",
-                "params": {
-                    "threadId": "thread-41",
-                    "turnId": "turn-41",
-                    "turn": { "status": "completed" }
-                }
-            })),
-        ]),
+                })),
+                ScriptedAppChunk::Json(serde_json::json!({
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": "thread-41",
+                        "turnId": "turn-41",
+                        "turn": { "status": "completed" }
+                    }
+                })),
+            ]),
     ]));
     let state = Arc::new(ReviewStateStore::new(":memory:").await?);
     let runner = DockerCodexRunner::new_with_test_runtime(
@@ -1440,5 +1434,94 @@ async fn inline_review_comments_dedupe_duplicate_findings_in_single_response() -
 
     assert_eq!(gitlab.created_diff_discussions().len(), 1);
     assert!(gitlab.created_note_bodies().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pass_with_comment_posts_inline_nit_summary_and_awards_thumbsup() -> Result<()> {
+    let mut config = test_config();
+    config.feature_flags.gitlab_inline_review_comments = true;
+    let inner = fake_gitlab(vec![mr(43, "sha43")]);
+    let gitlab = Arc::new(InlineReviewGitLab::new(
+        Arc::clone(&inner),
+        vec![MergeRequestDiffVersion {
+            id: 1,
+            head_commit_sha: "sha43".to_string(),
+            base_commit_sha: "base43".to_string(),
+            start_commit_sha: "start43".to_string(),
+        }],
+        vec![MergeRequestDiff {
+            old_path: "src/lib.rs".to_string(),
+            new_path: "src/lib.rs".to_string(),
+            diff: "@@ -10,1 +10,2 @@\n-old\n+new\n+extra\n".to_string(),
+            new_file: false,
+            deleted_file: false,
+            renamed_file: false,
+            collapsed: false,
+            too_large: false,
+        }],
+    ));
+    let nit = crate::review_finding::ReviewFinding {
+        title: "[nit] Inline single-use variable".to_string(),
+        body: "**Fix:** Return the expression directly.".to_string(),
+        confidence_score: None,
+        priority: None,
+        code_location: crate::review_finding::ReviewCodeLocation {
+            absolute_file_path: "/work/repo/group/repo/src/lib.rs".to_string(),
+            line_range: crate::review_finding::ReviewLineRange { start: 10, end: 10 },
+        },
+    };
+    let runner = Arc::new(FakeRunner {
+        result: Mutex::new(Some(CodexResult::PassWithComment(
+            crate::codex_runner::ReviewComment {
+                summary: "Clean refactor.".to_string(),
+                overall_explanation: Some(
+                    "### Summary\n\nClean refactor.\n\n<details><summary>Blast radius</summary>\n\nLocal only.\n\n</details>"
+                        .to_string(),
+                ),
+                overall_confidence_score: None,
+                omitted_duplicate_count: 0,
+                findings: vec![nit],
+                body: "### Summary\n\nClean refactor.".to_string(),
+            },
+        ))),
+        calls: Mutex::new(0),
+    });
+    let state = Arc::new(ReviewStateStore::new(":memory:").await?);
+    let service = ReviewService::new(
+        config,
+        gitlab.clone(),
+        state.clone(),
+        runner,
+        1,
+        default_created_after(),
+    );
+
+    service.scan_once().await?;
+
+    let discussions = gitlab.created_diff_discussions();
+    assert_eq!(discussions.len(), 1);
+    assert!(
+        discussions[0]
+            .body
+            .contains("[nit] Inline single-use variable")
+    );
+    let notes = gitlab.created_note_bodies();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("Blast radius"));
+    assert!(notes[0].contains("<!-- codex-review:sha=sha43 -->"));
+    let calls = inner.calls.lock().unwrap().clone();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call == "add_award:group/repo:43:thumbsup")
+    );
+    let row = sqlx::query("SELECT status, result FROM review_state WHERE repo = ? AND iid = ?")
+        .bind("group/repo")
+        .bind(43_i64)
+        .fetch_one(state.pool())
+        .await?;
+    assert_eq!(row.try_get::<String, _>("status")?, "done");
+    assert_eq!(row.try_get::<String, _>("result")?, "pass");
     Ok(())
 }

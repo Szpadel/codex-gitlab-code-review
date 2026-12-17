@@ -85,12 +85,6 @@ pub(crate) struct RunSessionConfig {
     pub(crate) timeout_error: &'static str,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct StartedReviewTurn {
-    pub(crate) turn_id: String,
-    pub(crate) review_thread_id: String,
-}
-
 impl RunnerSession {
     fn gitlab_discovery_server_name(&self) -> Option<&str> {
         self.gitlab_discovery_mcp
@@ -412,40 +406,6 @@ impl DockerCodexRunner {
             .ok_or_else(|| anyhow!(missing_turn_id_error))
     }
 
-    pub(crate) async fn session_start_review(
-        &self,
-        session: &mut RunnerSession,
-        thread_id: &str,
-        target: Value,
-    ) -> Result<StartedReviewTurn> {
-        let response = session
-            .client
-            .request(
-                "review/start",
-                serde_json::json!({
-                    "threadId": thread_id,
-                    "delivery": "inline",
-                    "target": target,
-                }),
-            )
-            .await?;
-        let turn_id = response
-            .get("turn")
-            .and_then(|turn| turn.get("id"))
-            .and_then(|id| id.as_str())
-            .map(ToOwned::to_owned)
-            .ok_or_else(|| anyhow!("review/start missing turn id"))?;
-        let review_thread_id = response
-            .get("reviewThreadId")
-            .and_then(|id| id.as_str())
-            .unwrap_or(thread_id)
-            .to_string();
-        Ok(StartedReviewTurn {
-            turn_id,
-            review_thread_id,
-        })
-    }
-
     pub(crate) async fn session_stream_turn_message(
         &self,
         session: &mut RunnerSession,
@@ -461,41 +421,6 @@ impl DockerCodexRunner {
             .client
             .stream_turn_message(
                 thread_id,
-                turn_id,
-                gitlab_discovery_server_name.as_deref(),
-                |events| async move {
-                    self.append_run_history_events(run_history_id, &events)
-                        .await;
-                },
-                || {
-                    let clear_warning = !*warning_cleared;
-                    *warning_cleared = true;
-                    async move {
-                        if clear_warning {
-                            self.clear_gitlab_discovery_mcp_startup_failure(run_history_id)
-                                .await;
-                        }
-                    }
-                },
-            )
-            .await
-    }
-
-    pub(crate) async fn session_stream_review(
-        &self,
-        session: &mut RunnerSession,
-        review_thread_id: &str,
-        turn_id: &str,
-    ) -> Result<String> {
-        let run_history_id = session.run_history_id;
-        let gitlab_discovery_server_name = session
-            .gitlab_discovery_server_name()
-            .map(ToOwned::to_owned);
-        let warning_cleared = &mut session.gitlab_discovery_warning_cleared;
-        session
-            .client
-            .stream_review(
-                review_thread_id,
                 turn_id,
                 gitlab_discovery_server_name.as_deref(),
                 |events| async move {

@@ -196,6 +196,7 @@ async fn run_mention_command_with_fake_runtime_executes_git_helpers_and_returns_
                 iid: 11,
                 state: Some("opened".to_string()),
                 title: Some("Title".to_string()),
+                description: None,
                 web_url: None,
                 draft: false,
                 created_at: None,
@@ -290,6 +291,7 @@ async fn prepare_mention_inputs_downloads_images_inside_container() {
                     iid: 11,
                     state: Some("opened".to_string()),
                     title: Some("Title".to_string()),
+                    description: None,
                     web_url: None,
                     draft: false,
                     created_at: None,
@@ -485,6 +487,7 @@ async fn run_mention_command_with_fake_runtime_initializes_before_composer_insta
                 iid: 11,
                 state: Some("opened".to_string()),
                 title: Some("Title".to_string()),
+                description: None,
                 web_url: None,
                 draft: false,
                 created_at: None,
@@ -566,6 +569,7 @@ async fn run_mention_command_with_fake_runtime_surfaces_exec_failures() {
                 iid: 11,
                 state: Some("opened".to_string()),
                 title: Some("Title".to_string()),
+                description: None,
                 web_url: None,
                 draft: false,
                 created_at: None,
@@ -602,21 +606,15 @@ async fn run_review_with_fake_runtime_surfaces_closed_stdout_with_recent_runner_
     harness.push_app_server(ScriptedAppServer::from_requests(vec![
         ScriptedAppRequest::result("initialize", json!({})),
         ScriptedAppRequest::result("thread/start", json!({ "thread": { "id": "thread-1" } })),
-        ScriptedAppRequest::result(
-            "review/start",
-            json!({
-                "turn": { "id": "turn-1" },
-                "reviewThreadId": "thread-1",
-            }),
-        )
-        .with_after_response(vec![
-            ScriptedAppChunk::Line("codex-runner-error: git clone failed with 429".to_string()),
-            ScriptedAppChunk::Json(json!({
-                "method": "turn/started",
-                "params": { "threadId": "thread-1", "turnId": "turn-1" }
-            })),
-        ])
-        .close_output_after(),
+        ScriptedAppRequest::result("turn/start", json!({ "turn": { "id": "turn-1" } }))
+            .with_after_response(vec![
+                ScriptedAppChunk::Line("codex-runner-error: git clone failed with 429".to_string()),
+                ScriptedAppChunk::Json(json!({
+                    "method": "turn/started",
+                    "params": { "threadId": "thread-1", "turnId": "turn-1" }
+                })),
+            ])
+            .close_output_after(),
     ]));
     let runner =
         test_runner_with_fake_runtime(test_codex_config(), false, Arc::clone(&harness), None).await;
