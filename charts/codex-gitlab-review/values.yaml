@@ -67,8 +67,10 @@ config:
       # Optional. GitLab award emoji for a security review that Codex's cyber policy rejected.
       flaggedEmoji: "no_entry"
       additionalDeveloperInstructions: null
-    # Status notes on the MR: one note per review lane, edited as the bot starts, retries,
-    # is deferred or finishes, plus a new note when it gives up.
+    # Status notes on the MR: one note per commit for the code review, edited as the bot starts,
+    # retries, is deferred, gives up or finishes. A finished note carries the review summary.
+    # The security review only gets a note when OpenAI's guardrails refuse the scan.
+    # When disabled, the summary is posted as a separate note.
     statusComments:
       enabled: true
     mentionCommands:
