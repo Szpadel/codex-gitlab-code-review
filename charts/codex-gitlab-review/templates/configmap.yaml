@@ -91,12 +91,15 @@ data:
         min_confidence_score: {{ .Values.config.review.security.minConfidenceScore }}
         comment_marker_prefix: {{ .Values.config.review.security.commentMarkerPrefix | quote }}
         finding_marker_prefix: {{ .Values.config.review.security.findingMarkerPrefix | quote }}
+        flagged_emoji: {{ .Values.config.review.security.flaggedEmoji | default "no_entry" | quote }}
 {{- if .Values.config.review.security.additionalDeveloperInstructions }}
         additional_developer_instructions: |-
 {{ .Values.config.review.security.additionalDeveloperInstructions | nindent 10 }}
 {{- else }}
         additional_developer_instructions: null
 {{- end }}
+      status_comments:
+        enabled: {{ .Values.config.review.statusComments.enabled }}
       mention_commands:
         enabled: {{ .Values.config.review.mentionCommands.enabled }}
 {{- if .Values.config.review.mentionCommands.botUsername }}

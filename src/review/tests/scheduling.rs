@@ -248,6 +248,108 @@ async fn flagged_security_review_is_terminal_and_not_retried() -> Result<()> {
     );
     let calls = gitlab.calls.lock().unwrap();
     assert!(!calls.iter().any(|call| call.ends_with(":warning")));
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| *call == "add_award:group/repo:6:no_entry")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn flagged_security_review_in_dry_run_adds_no_award() -> Result<()> {
+    let mut config = test_config();
+    config.feature_flags.security_review = true;
+    config.review.dry_run = true;
+    let gitlab = fake_gitlab(vec![mr(6, "sha1")]);
+    let runner = Arc::new(CybersecurityFlagRunner {
+        security_calls: Mutex::new(0),
+    });
+    let state = Arc::new(ReviewStateStore::new(":memory:").await?);
+    let service = ReviewService::new(
+        config,
+        gitlab.clone(),
+        state,
+        runner.clone(),
+        1,
+        default_created_after(),
+    );
+
+    service.scan_once().await?;
+
+    assert_eq!(*runner.security_calls.lock().unwrap(), 1);
+    let calls = gitlab.calls.lock().unwrap();
+    assert!(!calls.iter().any(|call| call.ends_with(":no_entry")));
+    Ok(())
+}
+
+fn flagged_award_gitlab() -> Arc<FakeGitLab> {
+    let gitlab = fake_gitlab(vec![mr(6, "sha2")]);
+    gitlab.awards.lock().unwrap().insert(
+        ("group/repo".to_string(), 6),
+        vec![AwardEmoji {
+            id: 88,
+            name: "no_entry".to_string(),
+            user: gitlab.bot_user.clone(),
+        }],
+    );
+    gitlab
+}
+
+fn passing_runner() -> Arc<FakeRunner> {
+    Arc::new(FakeRunner {
+        result: Mutex::new(Some(CodexResult::Pass {
+            summary: "ok".to_string(),
+        })),
+        calls: Mutex::new(0),
+    })
+}
+
+#[tokio::test]
+async fn security_review_start_removes_existing_flagged_award() -> Result<()> {
+    let mut config = test_config();
+    config.feature_flags.security_review = true;
+    let gitlab = flagged_award_gitlab();
+    let state = Arc::new(ReviewStateStore::new(":memory:").await?);
+    let service = ReviewService::new(
+        config,
+        gitlab.clone(),
+        state,
+        passing_runner(),
+        1,
+        default_created_after(),
+    );
+
+    service.scan_once().await?;
+
+    let calls = gitlab.calls.lock().unwrap();
+    assert!(calls.contains(&"delete_award:group/repo:6:88".to_string()));
+    assert!(!calls.iter().any(|call| call.ends_with(":no_entry")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn general_review_keeps_flagged_award() -> Result<()> {
+    let config = test_config();
+    let gitlab = flagged_award_gitlab();
+    let state = Arc::new(ReviewStateStore::new(":memory:").await?);
+    let runner = passing_runner();
+    let service = ReviewService::new(
+        config,
+        gitlab.clone(),
+        state,
+        runner.clone(),
+        1,
+        default_created_after(),
+    );
+
+    service.scan_once().await?;
+
+    assert_eq!(*runner.calls.lock().unwrap(), 1);
+    let calls = gitlab.calls.lock().unwrap();
+    assert!(!calls.contains(&"delete_award:group/repo:6:88".to_string()));
     Ok(())
 }
 

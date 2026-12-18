@@ -81,6 +81,22 @@ impl GitLabClient {
         .await
     }
 
+    pub(crate) async fn update_note_endpoint(
+        &self,
+        project: &str,
+        iid: u64,
+        note_id: u64,
+        body: &str,
+    ) -> Result<()> {
+        let url = format!(
+            "{}/merge_requests/{}/notes/{}",
+            self.project_path(project),
+            iid,
+            note_id
+        );
+        self.put_note(&url, body).await
+    }
+
     pub(crate) async fn create_diff_discussion_endpoint(
         &self,
         project: &str,

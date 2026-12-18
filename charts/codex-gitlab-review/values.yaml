@@ -64,7 +64,13 @@ config:
       minConfidenceScore: 0.85
       commentMarkerPrefix: "<!-- codex-security-review:sha="
       findingMarkerPrefix: "<!-- codex-security-review-finding:sha="
+      # Optional. GitLab award emoji for a security review that Codex's cyber policy rejected.
+      flaggedEmoji: "no_entry"
       additionalDeveloperInstructions: null
+    # Status notes on the MR: one note per review lane, edited as the bot starts, retries,
+    # is deferred or finishes, plus a new note when it gives up.
+    statusComments:
+      enabled: true
     mentionCommands:
       enabled: false
       botUsername: null

@@ -389,6 +389,19 @@ impl GitLabApi for DevGitLabApi {
         Ok(())
     }
 
+    async fn update_note(&self, project: &str, iid: u64, note_id: u64, body: &str) -> Result<()> {
+        let mut state = self.state.write().await;
+        let repo = load_repo_mut(&mut state, project)?;
+        ensure_active_mr(repo, iid)?;
+        let note = repo
+            .notes
+            .iter_mut()
+            .find(|note| note.id == note_id)
+            .ok_or_else(|| anyhow!("dev note {note_id} not found in {project}"))?;
+        note.body = body.to_string();
+        Ok(())
+    }
+
     async fn get_user(&self, user_id: u64) -> Result<GitLabUserDetail> {
         Ok(GitLabUserDetail {
             id: user_id,

@@ -2,8 +2,8 @@ use super::{
     BrowserMcpConfig, CodexConfig, Config, DatabaseConfig, DepsConfig, DockerConfig,
     FeatureFlagDefaults, GitLabConfig, GitLabDiscoveryMcpConfig, GitLabTargets,
     McpServerOverridesConfig, ReasoningSummaryOverridesConfig, ReviewConfig,
-    ReviewMentionCommandsConfig, ReviewSecurityConfig, ScheduleConfig, ServerConfig,
-    SessionOverridesConfig, TargetSelector, WorkTmpfsConfig,
+    ReviewMentionCommandsConfig, ReviewSecurityConfig, ReviewStatusCommentsConfig, ScheduleConfig,
+    ServerConfig, SessionOverridesConfig, TargetSelector, WorkTmpfsConfig,
 };
 
 pub(crate) struct ConfigBuilder {
@@ -79,6 +79,8 @@ impl ConfigBuilder {
                     dry_run: true,
                     additional_developer_instructions: None,
                     security: ReviewSecurityConfig::default(),
+                    // Tests that check status notes turn them on; the rest count only review notes.
+                    status_comments: ReviewStatusCommentsConfig { enabled: false },
                     mention_commands: ReviewMentionCommandsConfig {
                         enabled: false,
                         bot_username: None,
