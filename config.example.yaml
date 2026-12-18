@@ -89,8 +89,10 @@ review:
     flagged_emoji: "no_entry"
     # Optional. Extra security review instructions appended after the built-in rubric.
     additional_developer_instructions: null
-  # Optional. Status notes on the MR: one note per review lane, edited as the bot starts,
-  # retries, is deferred or finishes, plus a new note when it gives up.
+  # Optional. Status notes on the MR: one note per commit for the code review, edited as the
+  # bot starts, retries, is deferred, gives up or finishes. A finished note carries the review
+  # summary. The security review only gets a note when OpenAI's guardrails refuse the scan.
+  # When disabled, the summary is posted as a separate note.
   status_comments:
     # Optional. Defaults to true.
     enabled: true

@@ -434,6 +434,10 @@ impl GitLabApi for InlineReviewGitLab {
         Ok(())
     }
 
+    async fn update_note(&self, project: &str, iid: u64, note_id: u64, body: &str) -> Result<()> {
+        self.inner.update_note(project, iid, note_id, body).await
+    }
+
     async fn delete_award(&self, project: &str, iid: u64, award_id: u64) -> Result<()> {
         self.inner.delete_award(project, iid, award_id).await?;
         if self.persist_writes
