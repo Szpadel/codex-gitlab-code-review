@@ -16,10 +16,14 @@ use crate::flow::retry::{
     RetryWarningAwardService,
 };
 use crate::flow::review_comments::{
-    PostReviewCommentRequest, REVIEW_FINDING_MARKER_PREFIX, post_review_comment,
+    PostReviewCommentRequest, REVIEW_FINDING_MARKER_PREFIX, ReviewSummaryBody, post_review_comment,
+    publish_standalone_summary,
 };
 use crate::flow::review_project::{ResolvedReviewProject, resolve_review_project};
 use crate::flow::run_queue::{JobKey, QueueJob, RunningHead};
+use crate::flow::status_note::{
+    DeferReason, FinishedOutcome, GaveUpReason, ReviewStatus, StatusNotes,
+};
 use crate::flow::{ActiveReviewKey, FlowShared, MergeRequestFlow};
 use crate::gitlab::{
     GitLabApi, MergeRequest, MergeRequestDiscussion, Note, gitlab_error_has_status,
@@ -237,6 +241,15 @@ impl ReviewFlow {
         self.lane.uses_awards()
     }
 
+    fn status_notes(&self) -> StatusNotes<'_> {
+        StatusNotes::new(
+            &self.shared.config,
+            self.shared.gitlab.as_ref(),
+            self.shared.bot_user_id,
+            self.lane,
+        )
+    }
+
     fn is_enabled(&self, feature_flags: &FeatureFlagSnapshot) -> bool {
         self.lane.is_enabled(feature_flags)
     }
@@ -285,6 +298,15 @@ impl ReviewFlow {
             }
             self.retry_backoff.clear(&retry_key);
             self.cancel_interrupted_review_best_effort(&review).await;
+            self.status_notes()
+                .set_best_effort(
+                    review.repo.as_str(),
+                    review.iid,
+                    &ReviewStatus::Interrupted {
+                        head_sha: review.head_sha.as_str(),
+                    },
+                )
+                .await;
         }
         Ok(())
     }
@@ -467,6 +489,17 @@ impl ReviewFlow {
             .await?;
         self.defer_retry_gate(repo, iid, head_sha, block.retry_at);
         self.ensure_quota_award_best_effort(repo, iid).await;
+        self.status_notes()
+            .set_best_effort(
+                repo,
+                iid,
+                &ReviewStatus::Deferred {
+                    head_sha,
+                    reason: DeferReason::QuotaExhausted,
+                    retry_at: Some(block.retry_at),
+                },
+            )
+            .await;
         Ok(true)
     }
 
@@ -664,10 +697,22 @@ impl ReviewFlow {
                         next_retry_at,
                     )
                     .await?;
-                if let Some(next_retry_at) = DateTime::<Utc>::from_timestamp(next_retry_at, 0) {
+                let next_retry_at = DateTime::<Utc>::from_timestamp(next_retry_at, 0);
+                if let Some(next_retry_at) = next_retry_at {
                     self.defer_retry_gate(repo, iid, head_sha, next_retry_at);
                 }
                 self.ensure_rate_limit_award_best_effort(repo, iid).await;
+                self.status_notes()
+                    .set_best_effort(
+                        repo,
+                        iid,
+                        &ReviewStatus::Deferred {
+                            head_sha,
+                            reason: DeferReason::RateLimited,
+                            retry_at: next_retry_at,
+                        },
+                    )
+                    .await;
                 Ok(None)
             }
         }
@@ -1323,6 +1368,47 @@ impl ReviewRunContext {
         self.lane.uses_awards()
     }
 
+    fn status_notes(&self) -> StatusNotes<'_> {
+        StatusNotes::new(
+            &self.config,
+            self.gitlab.as_ref(),
+            self.bot_user_id,
+            self.lane,
+        )
+    }
+
+    async fn set_status(&self, run: &ReviewRunIdentity<'_>, status: &ReviewStatus<'_>) {
+        self.status_notes()
+            .set_best_effort(run.repo, run.iid, status)
+            .await;
+    }
+
+    /// Places the review summary in the head's status note when status notes are on, or
+    /// in a note of its own. Errors fail the publication, so the review is retried.
+    async fn publish_review_summary(
+        &self,
+        run: &ReviewRunIdentity<'_>,
+        summary: Option<ReviewSummaryBody>,
+    ) -> Result<()> {
+        let status_notes = self.status_notes();
+        if status_notes.tracks_progress() {
+            let status = ReviewStatus::Finished {
+                head_sha: run.head_sha,
+                outcome: FinishedOutcome::CommentsPosted,
+                summary: summary.as_ref().map(|summary| summary.text.as_str()),
+            };
+            return status_notes
+                .publish_finished(run.repo, run.iid, &status)
+                .await;
+        }
+        match summary {
+            Some(summary) => {
+                publish_standalone_summary(self.gitlab.as_ref(), run.repo, run.iid, &summary).await
+            }
+            None => Ok(()),
+        }
+    }
+
     fn review_preview(&self, repo: &str, iid: u64) -> String {
         format!("{} {repo} !{iid}", self.lane.review_label())
     }
@@ -1391,6 +1477,44 @@ impl ReviewRunContext {
         }
     }
 
+    /// Marks the MR as rejected by Codex's cyber policy. A failure is logged.
+    async fn ensure_flagged_award_best_effort(&self, repo: &str, iid: u64) {
+        if self.config.review.dry_run || !self.lane.uses_flagged_award() {
+            return;
+        }
+        if let Err(err) = self
+            .award_service
+            .ensure_award(repo, iid, &self.config.review.security.flagged_emoji)
+            .await
+        {
+            warn!(
+                repo = repo,
+                iid = iid,
+                error = %err,
+                "failed to add flagged award"
+            );
+        }
+    }
+
+    /// Clears an earlier cyber-policy mark before a new run decides it again.
+    async fn remove_flagged_award_best_effort(&self, repo: &str, iid: u64) {
+        if self.config.review.dry_run || !self.lane.uses_flagged_award() {
+            return;
+        }
+        if let Err(err) = self
+            .award_service
+            .remove_award(repo, iid, &self.config.review.security.flagged_emoji)
+            .await
+        {
+            warn!(
+                repo = repo,
+                iid = iid,
+                error = %err,
+                "failed to remove flagged award"
+            );
+        }
+    }
+
     async fn finalize_cancelled(
         &self,
         repo: &str,
@@ -1424,6 +1548,9 @@ impl ReviewRunContext {
             ),
         )
         .await?;
+        self.status_notes()
+            .set_best_effort(repo, iid, &ReviewStatus::Interrupted { head_sha })
+            .await;
         info!(repo = repo, iid = iid, "review cancelled due to shutdown");
         Ok(())
     }
@@ -1487,6 +1614,15 @@ impl ReviewRunContext {
             )
             .await?;
         self.ensure_quota_award_best_effort(run.repo, run.iid).await;
+        self.set_status(
+            run,
+            &ReviewStatus::Deferred {
+                head_sha: run.head_sha,
+                reason: DeferReason::QuotaExhausted,
+                retry_at: Some(quota.retry_at),
+            },
+        )
+        .await;
         info!(
             repo = run.repo,
             iid = run.iid,
@@ -1632,7 +1768,19 @@ impl ReviewRunContext {
                 .ensure_award(run.repo, run.iid, &self.config.review.thumbs_emoji)
                 .await?;
         }
-        self.record_pass_outcome(run, summary).await
+        self.record_pass_outcome(run, summary).await?;
+        // A plain pass has no Codex text for the MR; its summary is a run-history placeholder,
+        // so the note shows the "No issues found." fallback.
+        self.set_status(
+            run,
+            &ReviewStatus::Finished {
+                head_sha: run.head_sha,
+                outcome: FinishedOutcome::Passed,
+                summary: None,
+            },
+        )
+        .await;
+        Ok(())
     }
 
     async fn handle_pass_with_comment(
@@ -1659,7 +1807,7 @@ impl ReviewRunContext {
                     .ensure_award(run.repo, run.iid, &self.config.review.thumbs_emoji)
                     .await?;
             }
-            if let Err(err) = post_review_comment(PostReviewCommentRequest {
+            let published = match post_review_comment(PostReviewCommentRequest {
                 inline_review_comments_enabled,
                 lane: self.lane,
                 config: &self.config,
@@ -1674,6 +1822,10 @@ impl ReviewRunContext {
             })
             .await
             {
+                Ok(summary) => self.publish_review_summary(run, summary).await,
+                Err(err) => Err(err),
+            };
+            if let Err(err) = published {
                 self.withdraw_pass_award(run.repo, run.iid).await;
                 return Err(err);
             }
@@ -1696,7 +1848,7 @@ impl ReviewRunContext {
         if self.config.review.dry_run {
             info!(repo = run.repo, iid = run.iid, "dry run: skipping comment");
         } else {
-            post_review_comment(PostReviewCommentRequest {
+            let summary = post_review_comment(PostReviewCommentRequest {
                 inline_review_comments_enabled,
                 lane: self.lane,
                 config: &self.config,
@@ -1710,6 +1862,7 @@ impl ReviewRunContext {
                 discussion_source,
             })
             .await?;
+            self.publish_review_summary(run, summary).await?;
         }
         let result = if self.config.review.dry_run {
             ReviewRunResult::DryRunComment
@@ -1754,7 +1907,18 @@ impl ReviewRunContext {
                 &err,
             ),
         )
-        .await
+        .await?;
+        self.ensure_flagged_award_best_effort(run.repo, run.iid)
+            .await;
+        self.set_status(
+            run,
+            &ReviewStatus::GaveUp {
+                head_sha: run.head_sha,
+                reason: GaveUpReason::PolicyRejected,
+            },
+        )
+        .await;
+        Ok(())
     }
 
     async fn handle_error(&self, run: &ReviewRunIdentity<'_>, err: Error) -> Result<()> {
@@ -1795,7 +1959,29 @@ impl ReviewRunContext {
                 &err,
             ),
         )
-        .await
+        .await?;
+        if retry.exhausted {
+            self.set_status(
+                run,
+                &ReviewStatus::GaveUp {
+                    head_sha: run.head_sha,
+                    reason: GaveUpReason::RetriesExhausted,
+                },
+            )
+            .await;
+        } else {
+            self.set_status(
+                run,
+                &ReviewStatus::Retrying {
+                    head_sha: run.head_sha,
+                    retry_number: retry.retry_number,
+                    max_retries: retry.max_retries,
+                    next_retry_at: retry.next_retry_at,
+                },
+            )
+            .await;
+        }
+        Ok(())
     }
 
     pub(crate) async fn run(
@@ -1825,7 +2011,10 @@ impl ReviewRunContext {
         // A run of an earlier head can pass after this review was queued. This review
         // decides the award for the latest head.
         self.withdraw_pass_award(repo, mr.iid).await;
+        self.remove_flagged_award_best_effort(repo, mr.iid).await;
         self.add_eyes_best_effort(repo, mr.iid).await;
+        self.set_status(&run_identity, &ReviewStatus::Running { head_sha })
+            .await;
         let review_project =
             resolve_review_project(&self.config, self.gitlab.as_ref(), self.lane, repo, &mr).await;
         let review_ctx = self.build_codex_review_context(

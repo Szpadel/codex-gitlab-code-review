@@ -268,6 +268,28 @@ impl GitLabClient {
         }
     }
 
+    /// Replaces a note body. PUT is idempotent, so retries need no publication check.
+    pub(crate) async fn put_note(&self, url: &str, body: &str) -> Result<()> {
+        match self
+            .send_with_retry(
+                "PUT",
+                url,
+                || {
+                    self.client
+                        .put(url)
+                        .json(&serde_json::json!({ "body": body }))
+                },
+                None,
+            )
+            .await?
+        {
+            RetrySendOutcome::Response(response) => {
+                ensure_success_empty(response, "PUT", url).await
+            }
+            RetrySendOutcome::Confirmed => Ok(()),
+        }
+    }
+
     pub(crate) async fn post_form(
         &self,
         url: &str,

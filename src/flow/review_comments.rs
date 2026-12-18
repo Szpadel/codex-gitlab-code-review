@@ -24,7 +24,7 @@ const MAX_INLINE_FINDING_LINE_SPAN: usize = 500;
 #[derive(Clone, Copy)]
 struct ReviewCommentPostingOptions<'a> {
     config: &'a Config,
-    review_label: &'a str,
+    review_label: &'static str,
     comment_marker_prefix: &'a str,
     finding_marker_prefix: &'a str,
 }
@@ -46,8 +46,6 @@ pub(crate) struct PostReviewCommentRequest<'a> {
 
 struct FallbackNoteRequest<'a> {
     options: ReviewCommentPostingOptions<'a>,
-    repo: &'a str,
-    iid: u64,
     head_sha: &'a str,
     comment: &'a ReviewComment,
     fallback_findings: &'a [ReviewFinding],
@@ -68,36 +66,62 @@ struct DiffFileAnchors {
     anchors_by_new_line: HashMap<usize, DiffAnchor>,
 }
 
-/// Publishes findings and summary text with the prepared source links.
-/// Returns an error if GitLab cannot accept a required comment.
-pub(crate) async fn post_review_comment(request: PostReviewCommentRequest<'_>) -> Result<()> {
+/// Summary of a review, ready to publish: sanitized, with its finding and review markers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReviewSummaryBody {
+    pub(crate) text: String,
+    /// Heading a note of its own needs. A status note already names the review.
+    standalone_label: Option<&'static str>,
+}
+
+impl ReviewSummaryBody {
+    /// The body of a separate summary note, as published before status notes.
+    pub(crate) fn standalone_note(&self) -> String {
+        match self.standalone_label {
+            Some(label) => format!("{label}\n\n{}", self.text),
+            None => self.text.clone(),
+        }
+    }
+}
+
+/// Publishes the summary as a note of its own, used when status notes are off.
+pub(crate) async fn publish_standalone_summary(
+    gitlab: &dyn GitLabApi,
+    repo: &str,
+    iid: u64,
+    summary: &ReviewSummaryBody,
+) -> Result<()> {
+    gitlab
+        .create_note(repo, iid, &summary.standalone_note())
+        .await
+}
+
+/// Publishes inline findings with the prepared source links and returns the summary text,
+/// which the caller places in the status note or in a note of its own. `None` means every
+/// finding went inline and there is nothing to summarize.
+/// Returns an error if GitLab cannot accept a required inline comment.
+pub(crate) async fn post_review_comment(
+    request: PostReviewCommentRequest<'_>,
+) -> Result<Option<ReviewSummaryBody>> {
     let options = posting_options(request.config, request.lane);
     let project_web_base = &request.project.source_web_base;
     let worktree_root = repo_checkout_root(&request.project.project_path);
     if !request.inline_review_comments_enabled {
-        let full_body = legacy_note_body(options, request.head_sha, &request.comment.body);
-        request
-            .gitlab
-            .create_note(request.repo, request.mr.iid, &full_body)
-            .await?;
-        return Ok(());
+        return Ok(Some(legacy_summary_body(
+            options,
+            request.head_sha,
+            &request.comment.body,
+        )));
     }
     if request.comment.findings.is_empty() {
-        create_fallback_note(
-            request.gitlab,
-            FallbackNoteRequest {
-                options,
-                repo: request.repo,
-                iid: request.mr.iid,
-                head_sha: request.head_sha,
-                comment: request.comment,
-                fallback_findings: &[],
-                project_web_base: project_web_base.as_str(),
-                worktree_root: worktree_root.as_str(),
-            },
-        )
-        .await?;
-        return Ok(());
+        return Ok(Some(fallback_summary_body(FallbackNoteRequest {
+            options,
+            head_sha: request.head_sha,
+            comment: request.comment,
+            fallback_findings: &[],
+            project_web_base: project_web_base.as_str(),
+            worktree_root: worktree_root.as_str(),
+        })));
     }
 
     let seen_finding_markers = match load_existing_finding_markers(
@@ -119,21 +143,14 @@ pub(crate) async fn post_review_comment(request: PostReviewCommentRequest<'_>) -
                 error = %err,
                 "failed to load existing inline review markers; falling back to regular MR note"
             );
-            create_fallback_note(
-                request.gitlab,
-                FallbackNoteRequest {
-                    options,
-                    repo: request.repo,
-                    iid: request.mr.iid,
-                    head_sha: request.head_sha,
-                    comment: request.comment,
-                    fallback_findings: &request.comment.findings,
-                    project_web_base: project_web_base.as_str(),
-                    worktree_root: worktree_root.as_str(),
-                },
-            )
-            .await?;
-            return Ok(());
+            return Ok(Some(fallback_summary_body(FallbackNoteRequest {
+                options,
+                head_sha: request.head_sha,
+                comment: request.comment,
+                fallback_findings: &request.comment.findings,
+                project_web_base: project_web_base.as_str(),
+                worktree_root: worktree_root.as_str(),
+            })));
         }
     };
     let fallback_findings = publish_inline_findings(
@@ -144,27 +161,20 @@ pub(crate) async fn post_review_comment(request: PostReviewCommentRequest<'_>) -
     )
     .await;
 
-    if !fallback_findings.is_empty()
-        || request.comment.overall_explanation.is_some()
-        || request.comment.omitted_duplicate_count > 0
+    if fallback_findings.is_empty()
+        && request.comment.overall_explanation.is_none()
+        && request.comment.omitted_duplicate_count == 0
     {
-        create_fallback_note(
-            request.gitlab,
-            FallbackNoteRequest {
-                options,
-                repo: request.repo,
-                iid: request.mr.iid,
-                head_sha: request.head_sha,
-                comment: request.comment,
-                fallback_findings: &fallback_findings,
-                project_web_base: project_web_base.as_str(),
-                worktree_root: worktree_root.as_str(),
-            },
-        )
-        .await?;
+        return Ok(None);
     }
-
-    Ok(())
+    Ok(Some(fallback_summary_body(FallbackNoteRequest {
+        options,
+        head_sha: request.head_sha,
+        comment: request.comment,
+        fallback_findings: &fallback_findings,
+        project_web_base: project_web_base.as_str(),
+        worktree_root: worktree_root.as_str(),
+    })))
 }
 
 /// Returns unposted, unique findings. Stops inline writes after the first posting failure.
@@ -495,11 +505,8 @@ fn build_fallback_note_body(
     Some(body)
 }
 
-async fn create_fallback_note(
-    gitlab: &dyn GitLabApi,
-    request: FallbackNoteRequest<'_>,
-) -> Result<()> {
-    let body = build_fallback_note_body(
+fn fallback_summary_body(request: FallbackNoteRequest<'_>) -> ReviewSummaryBody {
+    build_fallback_note_body(
         request.options,
         request.head_sha,
         request.comment,
@@ -507,26 +514,28 @@ async fn create_fallback_note(
         request.project_web_base,
         request.worktree_root,
     )
-    .unwrap_or_else(|| legacy_note_body(request.options, request.head_sha, &request.comment.body));
-    gitlab.create_note(request.repo, request.iid, &body).await
+    .map_or_else(
+        || legacy_summary_body(request.options, request.head_sha, &request.comment.body),
+        |text| ReviewSummaryBody {
+            text,
+            standalone_label: None,
+        },
+    )
 }
 
-fn legacy_note_body(
+/// The full review body; a separate note names the lane unless it is the general review.
+fn legacy_summary_body(
     options: ReviewCommentPostingOptions<'_>,
     head_sha: &str,
     body: &str,
-) -> String {
+) -> ReviewSummaryBody {
     let body = sanitize_comment_text(options.config, body);
-    if options.review_label == "Review" {
-        format!(
+    ReviewSummaryBody {
+        text: format!(
             "{body}\n\n{}{} -->",
             options.comment_marker_prefix, head_sha
-        )
-    } else {
-        format!(
-            "{}\n\n{}\n\n{}{} -->",
-            options.review_label, body, options.comment_marker_prefix, head_sha
-        )
+        ),
+        standalone_label: (options.review_label != "Review").then_some(options.review_label),
     }
 }
 
@@ -849,7 +858,7 @@ mod tests {
             body: "legacy body".to_string(),
             omitted_duplicate_count: 0,
         };
-        post_review_comment(PostReviewCommentRequest {
+        let summary = post_review_comment(PostReviewCommentRequest {
             inline_review_comments_enabled: true,
             lane: ReviewLane::General,
             config: &config,
@@ -862,7 +871,9 @@ mod tests {
             comment: &comment,
             discussion_source: None,
         })
-        .await?;
+        .await?
+        .expect("an overall explanation needs a summary");
+        publish_standalone_summary(&gitlab, "target/repo", mr.iid, &summary).await?;
         server.verify().await;
         Ok(())
     }
@@ -1020,7 +1031,7 @@ mod tests {
 
     #[test]
     fn legacy_note_body_preserves_markdown_images() {
-        let body = legacy_note_body(
+        let body = legacy_summary_body(
             ReviewCommentPostingOptions {
                 config: &crate::config::test_builder::ConfigBuilder::for_review_tests().build(),
                 review_label: "Review",
@@ -1029,7 +1040,8 @@ mod tests {
             },
             "sha1",
             "![shot](/uploads/hash/screenshot.png)",
-        );
+        )
+        .standalone_note();
 
         assert!(body.contains("![shot](/uploads/hash/screenshot.png)"));
         assert!(body.contains("<!-- codex-review:sha=sha1 -->"));

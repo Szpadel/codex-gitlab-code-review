@@ -56,6 +56,8 @@ async fn e2e_live_dry_run() -> Result<()> {
             dry_run: true,
             additional_developer_instructions: None,
             security: ReviewSecurityConfig::default(),
+            status_comments: codex_gitlab_code_review::config::ReviewStatusCommentsConfig::default(
+            ),
             mention_commands: ReviewMentionCommandsConfig::default(),
         },
         codex: CodexConfig {
