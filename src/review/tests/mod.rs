@@ -34,6 +34,7 @@ mod scan_failures;
 mod scheduling;
 mod security_rate_limits;
 mod shutdown_and_recovery;
+mod status_comments;
 mod support;
 mod targets_dev_mode;
 

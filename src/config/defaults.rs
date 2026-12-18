@@ -1,7 +1,7 @@
 use super::{
     BROWSER_MCP_REMOTE_DEBUGGING_PORT, BrowserMcpConfig, DockerConfig, GitLabDiscoveryMcpConfig,
     GitLabTargets, ReasoningSummaryOverridesConfig, ReviewSecurityConfig,
-    SessionModeOverrideConfig, SessionOverridesConfig, TargetSelector,
+    ReviewStatusCommentsConfig, SessionModeOverrideConfig, SessionOverridesConfig, TargetSelector,
 };
 
 pub(super) fn default_refresh_seconds() -> u64 {
@@ -109,6 +109,22 @@ pub(super) fn default_security_review_finding_marker_prefix() -> String {
     "<!-- codex-security-review-finding:sha=".to_string()
 }
 
+pub(super) const fn default_review_status_comments_enabled() -> bool {
+    true
+}
+
+impl Default for ReviewStatusCommentsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_review_status_comments_enabled(),
+        }
+    }
+}
+
+pub(super) fn default_security_review_flagged_emoji() -> String {
+    "no_entry".to_string()
+}
+
 pub(super) fn default_gitlab_discovery_mcp_bind_addr() -> String {
     "0.0.0.0:8091".to_string()
 }
@@ -142,6 +158,7 @@ impl Default for ReviewSecurityConfig {
             min_confidence_score: default_security_review_min_confidence_score(),
             comment_marker_prefix: default_security_review_comment_marker_prefix(),
             finding_marker_prefix: default_security_review_finding_marker_prefix(),
+            flagged_emoji: default_security_review_flagged_emoji(),
             additional_developer_instructions: None,
         }
     }

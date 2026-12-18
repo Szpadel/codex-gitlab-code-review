@@ -8,7 +8,7 @@ use std::sync::{
 };
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
-    matchers::{body_string_contains, header_exists, method, path, query_param},
+    matchers::{body_json, body_string_contains, header_exists, method, path, query_param},
 };
 
 fn retry_test_client(server: &MockServer, max_attempts: u32) -> Result<GitLabClient> {
@@ -1165,6 +1165,25 @@ async fn list_group_subgroups_excludes_inactive_entries() -> Result<()> {
 fn normalize_api_base_appends_api_path() -> Result<()> {
     let base = normalize_api_base("https://gitlab.example.com")?;
     assert_eq!(base, "https://gitlab.example.com/api/v4");
+    Ok(())
+}
+
+#[tokio::test]
+async fn update_note_puts_body_to_note_endpoint() -> Result<()> {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path(
+            "/api/v4/projects/group%2Frepo/merge_requests/1/notes/9",
+        ))
+        .and(header_exists("PRIVATE-TOKEN"))
+        .and(body_json(serde_json::json!({ "body": "status" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": 9})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = GitLabClient::new(&server.uri(), "token")?;
+    client.update_note("group/repo", 1, 9, "status").await?;
     Ok(())
 }
 

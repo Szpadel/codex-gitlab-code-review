@@ -220,6 +220,22 @@ fn defaults_review_instructions_and_deferral_emojis_when_missing() {
     assert_eq!(config.review.additional_developer_instructions, None);
     assert_eq!(config.review.rate_limit_emoji, "hourglass_flowing_sand");
     assert_eq!(config.review.quota_emoji, "fuelpump");
+    assert_eq!(config.review.security.flagged_emoji, "no_entry");
+    assert!(config.review.status_comments.enabled);
+}
+
+#[test]
+fn preserves_status_comments_override() {
+    let yaml = base_config_yaml_with(
+        r#"
+  status_comments:
+    enabled: false
+"#,
+        "",
+        "",
+    );
+    let config = load_from_yaml(&yaml);
+    assert!(!config.review.status_comments.enabled);
 }
 
 #[test]
@@ -368,6 +384,7 @@ fn parses_security_config_without_debounce() {
     min_confidence_score: 0.9
     comment_marker_prefix: "<!-- custom-security-review:sha="
     finding_marker_prefix: "<!-- custom-security-review-finding:sha="
+    flagged_emoji: "shield"
     additional_developer_instructions: "Tighten the rubric."
 "#,
         "",
@@ -384,6 +401,7 @@ fn parses_security_config_without_debounce() {
         config.review.security.finding_marker_prefix,
         "<!-- custom-security-review-finding:sha="
     );
+    assert_eq!(config.review.security.flagged_emoji, "shield");
     assert_eq!(
         config
             .review

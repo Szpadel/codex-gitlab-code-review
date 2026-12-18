@@ -4,6 +4,7 @@ use crate::codex_runner::{
     MentionCommandStatus, QuotaBlock, ReviewContext,
 };
 use crate::config::{Config, test_builder::ConfigBuilder};
+use crate::flow::status_note::STATUS_MARKER_PREFIX;
 use crate::gitlab::{
     AwardEmoji, GitLabUser, GitLabUserDetail, MergeRequestDiff, MergeRequestDiffDiscussion,
     MergeRequestDiffVersion, MergeRequestDiscussion, Note,
@@ -170,11 +171,44 @@ impl GitLabApi for FakeGitLab {
             .unwrap_or_default())
     }
 
-    async fn create_note(&self, project: &str, iid: u64, _body: &str) -> Result<()> {
+    async fn create_note(&self, project: &str, iid: u64, body: &str) -> Result<()> {
         self.calls
             .lock()
             .unwrap()
             .push(format!("create_note:{project}:{iid}"));
+        // Only status notes are kept, so review-marker skips behave as before.
+        if body.contains(STATUS_MARKER_PREFIX) {
+            let mut notes = self.notes.lock().unwrap();
+            let next_id = notes
+                .values()
+                .flatten()
+                .map(|note| note.id)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            notes
+                .entry((project.to_string(), iid))
+                .or_default()
+                .push(Note {
+                    id: next_id,
+                    body: body.to_string(),
+                    author: self.bot_user.clone(),
+                });
+        }
+        Ok(())
+    }
+
+    async fn update_note(&self, project: &str, iid: u64, note_id: u64, body: &str) -> Result<()> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("update_note:{project}:{iid}:{note_id}"));
+        let mut notes = self.notes.lock().unwrap();
+        let note = notes
+            .get_mut(&(project.to_string(), iid))
+            .and_then(|notes| notes.iter_mut().find(|note| note.id == note_id))
+            .ok_or_else(|| anyhow!("note {note_id} not found"))?;
+        note.body = body.to_string();
         Ok(())
     }
 

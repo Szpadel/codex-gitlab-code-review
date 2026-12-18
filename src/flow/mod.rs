@@ -26,6 +26,7 @@ pub(crate) mod review;
 pub(crate) mod review_comments;
 mod review_project;
 pub mod run_queue;
+pub(crate) mod status_note;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct ActiveReviewKey {

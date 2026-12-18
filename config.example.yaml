@@ -85,8 +85,15 @@ review:
     comment_marker_prefix: "<!-- codex-security-review:sha="
     # Required. Prefix used to mark individual security findings to avoid duplicates.
     finding_marker_prefix: "<!-- codex-security-review-finding:sha="
+    # Optional. GitLab award emoji for a security review that Codex's cyber policy rejected.
+    flagged_emoji: "no_entry"
     # Optional. Extra security review instructions appended after the built-in rubric.
     additional_developer_instructions: null
+  # Optional. Status notes on the MR: one note per review lane, edited as the bot starts,
+  # retries, is deferred or finishes, plus a new note when it gives up.
+  status_comments:
+    # Optional. Defaults to true.
+    enabled: true
   # Optional. Mention-triggered thread commands configuration.
   mention_commands:
     # Optional. Enable mention-triggered command execution from MR discussions.

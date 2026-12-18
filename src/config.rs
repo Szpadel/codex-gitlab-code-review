@@ -20,8 +20,9 @@ use self::defaults::{
     default_gitlab_discovery_mcp_bind_addr, default_gitlab_discovery_mcp_clone_root,
     default_gitlab_discovery_mcp_server_name, default_reasoning_summary_override,
     default_refresh_seconds, default_review_quota_emoji, default_review_rate_limit_emoji,
-    default_security_context_session_override, default_security_review_comment_marker_prefix,
-    default_security_review_context_ttl_seconds, default_security_review_finding_marker_prefix,
+    default_review_status_comments_enabled, default_security_context_session_override,
+    default_security_review_comment_marker_prefix, default_security_review_context_ttl_seconds,
+    default_security_review_finding_marker_prefix, default_security_review_flagged_emoji,
     default_security_review_min_confidence_score, default_security_review_session_override,
     default_transcript_retention_days, default_usage_limit_fallback_cooldown_seconds,
     default_usage_limit_recheck_seconds,
@@ -176,6 +177,15 @@ pub struct ReviewConfig {
     pub security: ReviewSecurityConfig,
     #[serde(default)]
     pub mention_commands: ReviewMentionCommandsConfig,
+    #[serde(default)]
+    pub status_comments: ReviewStatusCommentsConfig,
+}
+
+/// MR notes that tell developers what the bot is doing with their review.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ReviewStatusCommentsConfig {
+    #[serde(default = "default_review_status_comments_enabled")]
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -188,6 +198,9 @@ pub struct ReviewSecurityConfig {
     pub comment_marker_prefix: String,
     #[serde(default = "default_security_review_finding_marker_prefix")]
     pub finding_marker_prefix: String,
+    /// MR award shown while the security review of the head was rejected by Codex's cyber policy.
+    #[serde(default = "default_security_review_flagged_emoji")]
+    pub flagged_emoji: String,
     #[serde(default)]
     pub additional_developer_instructions: Option<String>,
 }

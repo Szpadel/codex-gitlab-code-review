@@ -72,6 +72,12 @@ pub trait GitLabApi: Send + Sync {
     async fn delete_award(&self, project: &str, iid: u64, award_id: u64) -> Result<()>;
     async fn list_notes(&self, project: &str, iid: u64) -> Result<Vec<Note>>;
     async fn create_note(&self, project: &str, iid: u64, body: &str) -> Result<()>;
+    /// Replaces the body of an existing merge request note.
+    async fn update_note(&self, project: &str, iid: u64, note_id: u64, _body: &str) -> Result<()> {
+        Err(anyhow!(
+            "update_note not implemented for this gitlab client (project={project}, iid={iid}, note_id={note_id})"
+        ))
+    }
     async fn create_diff_discussion(
         &self,
         project: &str,
@@ -238,6 +244,10 @@ impl GitLabApi for GitLabClient {
 
     async fn create_note(&self, project: &str, iid: u64, body: &str) -> Result<()> {
         self.create_note_endpoint(project, iid, body).await
+    }
+
+    async fn update_note(&self, project: &str, iid: u64, note_id: u64, body: &str) -> Result<()> {
+        self.update_note_endpoint(project, iid, note_id, body).await
     }
 
     async fn create_diff_discussion(
