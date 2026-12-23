@@ -184,7 +184,10 @@ impl DockerCodexRunner {
         ))
     }
 
+    /// Omits each finding that matches at least one existing thread.
+    /// Skips matches to unknown threads and rejects output with invalid finding IDs.
     fn apply_deduplication_output(
+        ctx: &ReviewContext,
         mut comment: ReviewComment,
         threads: &[ExistingReviewThread],
         excluded_finding_indexes: &HashSet<usize>,
@@ -213,11 +216,16 @@ impl DockerCodexRunner {
                 bail!("deduplication output contains a finding that was not provided");
             }
             if !valid_thread_ids.contains(duplicate.discussion_id.as_str()) {
-                bail!("deduplication output contains unknown discussion id");
+                warn!(
+                    repo = ctx.repo,
+                    iid = ctx.mr.iid,
+                    finding_id = duplicate.finding_id,
+                    discussion_id = duplicate.discussion_id,
+                    "skipping deduplication match with unknown discussion id"
+                );
+                continue;
             }
-            if !duplicate_indexes.insert(index) {
-                bail!("deduplication output contains duplicate finding id");
-            }
+            duplicate_indexes.insert(index);
         }
 
         comment.omitted_duplicate_count = duplicate_indexes.len();
@@ -304,13 +312,14 @@ impl DockerCodexRunner {
         let output = self
             .session_stream_turn_message(session, &thread_id, &turn_id)
             .await?;
-        Self::apply_deduplication_output(comment, &threads, &exact_marker_indexes, &output)
+        Self::apply_deduplication_output(ctx, comment, &threads, &exact_marker_indexes, &output)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codex_runner::tests::review_context_with_target_branch;
     use crate::review_finding::{ReviewCodeLocation, ReviewFinding, ReviewLineRange};
 
     fn comment_with_two_findings() -> ReviewComment {
@@ -348,6 +357,7 @@ mod tests {
     #[test]
     fn output_filters_by_immutable_finding_id() {
         let comment = DockerCodexRunner::apply_deduplication_output(
+            &review_context_with_target_branch(None),
             comment_with_two_findings(),
             &[existing_thread()],
             &HashSet::new(),
@@ -362,16 +372,15 @@ mod tests {
     }
 
     #[test]
-    fn output_rejects_unknown_and_repeated_ids() {
+    fn output_rejects_invalid_finding_ids() {
         let thread = existing_thread();
         for output in [
             r#"{"duplicates":[{"finding_id":"finding-00","discussion_id":"discussion-1"}]}"#,
             r#"{"duplicates":[{"finding_id":"finding-9","discussion_id":"discussion-1"}]}"#,
-            r#"{"duplicates":[{"finding_id":"finding-0","discussion_id":"unknown"}]}"#,
-            r#"{"duplicates":[{"finding_id":"finding-0","discussion_id":"discussion-1"},{"finding_id":"finding-0","discussion_id":"discussion-1"}]}"#,
         ] {
             assert!(
                 DockerCodexRunner::apply_deduplication_output(
+                    &review_context_with_target_branch(None),
                     comment_with_two_findings(),
                     std::slice::from_ref(&thread),
                     &HashSet::new(),

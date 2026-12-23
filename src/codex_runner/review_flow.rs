@@ -644,7 +644,7 @@ impl DockerCodexRunner {
                 Err(err) => warn!(
                     repo = ctx.repo,
                     iid = ctx.mr.iid,
-                    error = %err,
+                    error = %format!("{err:#}"),
                     "review deduplication failed; keeping all original findings"
                 ),
             }

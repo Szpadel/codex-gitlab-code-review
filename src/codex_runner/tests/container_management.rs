@@ -1,19 +1,5 @@
 use super::*;
 
-#[derive(Clone)]
-struct LogCapture(Arc<Mutex<Vec<u8>>>);
-
-impl Write for LogCapture {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[tokio::test]
 async fn container_removal_warns_on_failure_but_not_when_already_removed() {
     use tracing::instrument::WithSubscriber;

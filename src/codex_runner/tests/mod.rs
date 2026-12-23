@@ -220,6 +220,7 @@ mod context_quota_cleanup;
 mod image_refs;
 mod mention_templates;
 mod parsing;
+mod runtime_deduplication;
 mod runtime_discovery;
 mod runtime_mention;
 mod runtime_review;
@@ -227,7 +228,21 @@ mod runtime_security;
 mod runtime_security_cleanup;
 mod usage_sessions;
 
-fn review_context_with_target_branch(target_branch: Option<&str>) -> ReviewContext {
+#[derive(Clone)]
+struct LogCapture(Arc<Mutex<Vec<u8>>>);
+
+impl Write for LogCapture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(super) fn review_context_with_target_branch(target_branch: Option<&str>) -> ReviewContext {
     ReviewContext {
         lane: crate::review_lane::ReviewLane::General,
         repo: "group/repo".to_string(),
