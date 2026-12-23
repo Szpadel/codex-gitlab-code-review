@@ -43,6 +43,8 @@ feature_flags:
   # Optional. Runtime defaults for feature flags. Operators can override these
   # live from the status UI/API; changes apply only to newly started runs.
   gitlab_discovery_mcp: false
+  # When true, each review finding gets its own resolvable thread. Findings that
+  # cannot be placed on a diff line go to the merge request overview.
   gitlab_inline_review_comments: false
   # Optional. When true, security reviews may reuse the newest cached base-branch
   # security context even if the current base head SHA changed.

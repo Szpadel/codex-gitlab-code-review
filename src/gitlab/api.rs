@@ -80,6 +80,10 @@ pub trait GitLabApi: Send + Sync {
     ) -> Result<()> {
         self.create_note(project, iid, &request.body).await
     }
+    /// Starts a resolvable thread that is not tied to a diff position.
+    async fn create_discussion(&self, project: &str, iid: u64, body: &str) -> Result<()> {
+        self.create_note(project, iid, body).await
+    }
     async fn list_discussions(
         &self,
         _project: &str,
@@ -248,6 +252,10 @@ impl GitLabApi for GitLabClient {
     ) -> Result<()> {
         self.create_diff_discussion_endpoint(project, iid, request)
             .await
+    }
+
+    async fn create_discussion(&self, project: &str, iid: u64, body: &str) -> Result<()> {
+        self.create_discussion_endpoint(project, iid, body).await
     }
 
     async fn list_discussions(

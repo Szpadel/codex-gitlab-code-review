@@ -5,8 +5,8 @@ use crate::codex_runner::{
 };
 use crate::config::{Config, test_builder::ConfigBuilder};
 use crate::gitlab::{
-    AwardEmoji, GitLabUser, GitLabUserDetail, MergeRequestDiff, MergeRequestDiffDiscussion,
-    MergeRequestDiffVersion, MergeRequestDiscussion, Note,
+    AwardEmoji, DiscussionNote, GitLabUser, GitLabUserDetail, MergeRequestDiff,
+    MergeRequestDiffDiscussion, MergeRequestDiffVersion, MergeRequestDiscussion, Note,
 };
 use crate::lifecycle::ServiceLifecycle;
 use crate::state::{
@@ -274,6 +274,7 @@ pub(super) struct InlineReviewGitLab {
     pub(super) diffs: Vec<MergeRequestDiff>,
     pub(super) list_discussions_error: Option<String>,
     pub(super) create_diff_discussion_error: Option<String>,
+    pub(super) create_discussion_error: Option<String>,
     pub(super) create_note_error: Option<String>,
     pub(super) add_award_error: Option<String>,
     pub(super) persist_writes: bool,
@@ -281,6 +282,7 @@ pub(super) struct InlineReviewGitLab {
     pub(super) stop_on_mr_refresh: Option<Arc<ServiceLifecycle>>,
     pub(super) created_note_bodies: Mutex<Vec<String>>,
     pub(super) created_diff_discussions: Mutex<Vec<MergeRequestDiffDiscussion>>,
+    pub(super) created_overview_discussions: Mutex<Vec<String>>,
     pub(super) history_reads: Mutex<Vec<String>>,
 }
 
@@ -296,6 +298,7 @@ impl InlineReviewGitLab {
             diffs,
             list_discussions_error: None,
             create_diff_discussion_error: None,
+            create_discussion_error: None,
             create_note_error: None,
             add_award_error: None,
             persist_writes: false,
@@ -303,6 +306,7 @@ impl InlineReviewGitLab {
             stop_on_mr_refresh: None,
             created_note_bodies: Mutex::new(Vec::new()),
             created_diff_discussions: Mutex::new(Vec::new()),
+            created_overview_discussions: Mutex::new(Vec::new()),
             history_reads: Mutex::new(Vec::new()),
         }
     }
@@ -317,12 +321,35 @@ impl InlineReviewGitLab {
         self
     }
 
+    /// GitLab lists regular notes as discussions too, marked `individual_note`.
+    fn persist_discussion(&self, project: &str, iid: u64, body: &str, individual_note: bool) {
+        let mut map = self.inner.discussions.lock().unwrap();
+        let entries = map.entry((project.to_string(), iid)).or_default();
+        let number = entries.len() as u64 + 1;
+        entries.push(MergeRequestDiscussion {
+            id: format!("discussion-{number}"),
+            individual_note,
+            notes: vec![DiscussionNote {
+                id: number,
+                body: body.to_string(),
+                author: self.inner.bot_user.clone(),
+                system: false,
+                in_reply_to_id: None,
+                created_at: None,
+            }],
+        });
+    }
+
     pub(super) fn created_note_bodies(&self) -> Vec<String> {
         self.created_note_bodies.lock().unwrap().clone()
     }
 
     pub(super) fn created_diff_discussions(&self) -> Vec<MergeRequestDiffDiscussion> {
         self.created_diff_discussions.lock().unwrap().clone()
+    }
+
+    pub(super) fn created_overview_discussions(&self) -> Vec<String> {
+        self.created_overview_discussions.lock().unwrap().clone()
     }
 }
 
@@ -441,6 +468,8 @@ impl GitLabApi for InlineReviewGitLab {
                 body: body.to_string(),
                 author: self.inner.bot_user.clone(),
             });
+            drop(map);
+            self.persist_discussion(project, iid, body, true);
         }
         Ok(())
     }
@@ -463,6 +492,23 @@ impl GitLabApi for InlineReviewGitLab {
             .lock()
             .unwrap()
             .push(format!("create_diff_discussion:{project}:{iid}"));
+        if self.persist_writes {
+            self.persist_discussion(project, iid, &request.body, false);
+        }
+        Ok(())
+    }
+
+    async fn create_discussion(&self, project: &str, iid: u64, body: &str) -> Result<()> {
+        if let Some(message) = &self.create_discussion_error {
+            return Err(anyhow!(message.clone()));
+        }
+        self.created_overview_discussions
+            .lock()
+            .unwrap()
+            .push(body.to_string());
+        if self.persist_writes {
+            self.persist_discussion(project, iid, body, false);
+        }
         Ok(())
     }
 

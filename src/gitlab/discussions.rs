@@ -137,6 +137,28 @@ impl GitLabClient {
         .await
     }
 
+    pub(crate) async fn create_discussion_endpoint(
+        &self,
+        project: &str,
+        iid: u64,
+        body: &str,
+    ) -> Result<()> {
+        let url = format!(
+            "{}/merge_requests/{}/discussions",
+            self.project_path(project),
+            iid
+        );
+        self.post_note(
+            &url,
+            body,
+            GitLabWriteConfirmation::AnyDiscussion {
+                discussions_url: url.clone(),
+                body: body.to_string(),
+            },
+        )
+        .await
+    }
+
     pub(crate) async fn list_discussions_endpoint(
         &self,
         project: &str,

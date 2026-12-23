@@ -82,11 +82,10 @@ async fn published_unclosed_marker_preserves_service_finding_trailer() -> Result
         config.feature_flags.gitlab_inline_review_comments = true;
         config.feature_flags.security_review = true;
         let prefix = lane.finding_marker_prefix(&config).to_string();
-        let gitlab = Arc::new(InlineReviewGitLab::new(
-            fake_gitlab(vec![mr(1, head_sha)]),
-            vec![],
-            vec![],
-        ));
+        let mut gitlab =
+            InlineReviewGitLab::new(fake_gitlab(vec![mr(1, head_sha)]), vec![], vec![]);
+        gitlab.create_discussion_error = Some("threads unavailable".to_string());
+        let gitlab = Arc::new(gitlab);
         let runner = Arc::new(FakeRunner {
             result: Mutex::new(Some(CodexResult::Comment(
                 crate::codex_runner::ReviewComment {
@@ -244,7 +243,8 @@ async fn scan_once_with_fake_runtime_runner_posts_review_comment() -> Result<()>
 }
 
 #[tokio::test]
-async fn inline_review_comments_post_inline_discussions_and_fallback_note() -> Result<()> {
+async fn inline_review_comments_post_inline_and_overview_discussions_with_summary_note()
+-> Result<()> {
     let mut config = test_config();
     config.feature_flags.gitlab_inline_review_comments = true;
 
@@ -337,11 +337,16 @@ async fn inline_review_comments_post_inline_discussions_and_fallback_note() -> R
     let fallback_notes = gitlab.created_note_bodies();
     assert_eq!(fallback_notes.len(), 1);
     assert!(fallback_notes[0].contains("Overall see"));
+    assert!(!fallback_notes[0].contains("Fallback finding"));
+    assert!(fallback_notes[0].contains("<!-- codex-review:sha=sha42 -->"));
+
+    let overview_discussions = gitlab.created_overview_discussions();
+    assert_eq!(overview_discussions.len(), 1);
+    assert!(overview_discussions[0].starts_with("Fallback finding\n"));
     assert!(
-        fallback_notes[0]
+        overview_discussions[0]
             .contains("https://gitlab.example.com/group/repo/-/blob/sha42/src/other.rs#L8")
     );
-    assert!(fallback_notes[0].contains("<!-- codex-review:sha=sha42 -->"));
 
     let calls = inner.calls.lock().unwrap().clone();
     assert!(
@@ -358,7 +363,7 @@ async fn inline_review_comments_post_inline_discussions_and_fallback_note() -> R
 }
 
 #[tokio::test]
-async fn inline_review_comments_fallback_to_plain_note_when_no_diff_anchor_exists() -> Result<()> {
+async fn finding_without_diff_anchor_starts_overview_discussion() -> Result<()> {
     let mut config = test_config();
     config.feature_flags.gitlab_inline_review_comments = true;
 
@@ -421,13 +426,13 @@ async fn inline_review_comments_fallback_to_plain_note_when_no_diff_anchor_exist
     service.scan_once().await?;
 
     assert!(gitlab.created_diff_discussions().is_empty());
-    let fallback_notes = gitlab.created_note_bodies();
-    assert_eq!(fallback_notes.len(), 1);
-    assert!(
-        fallback_notes[0]
-            .contains("https://gitlab.example.com/group/repo/-/blob/sha43/src/lib.rs#L30")
-    );
-    assert!(fallback_notes[0].contains("[src/lib.rs:30]"));
+    assert!(gitlab.created_note_bodies().is_empty());
+    let overview_discussions = gitlab.created_overview_discussions();
+    assert_eq!(overview_discussions.len(), 1);
+    assert!(overview_discussions[0].contains(
+        "[src/lib.rs:30-30](https://gitlab.example.com/group/repo/-/blob/sha43/src/lib.rs#L30)"
+    ));
+    assert!(overview_discussions[0].contains("[src/lib.rs:30]"));
     Ok(())
 }
 
@@ -722,8 +727,7 @@ async fn errored_review_state_does_not_skip_same_sha() -> Result<()> {
 }
 
 #[tokio::test]
-async fn inline_review_comments_fallback_when_head_sha_no_longer_matches_latest_diff() -> Result<()>
-{
+async fn finding_for_outdated_head_starts_overview_discussion() -> Result<()> {
     let mut config = test_config();
     config.feature_flags.gitlab_inline_review_comments = true;
 
@@ -785,10 +789,11 @@ async fn inline_review_comments_fallback_when_head_sha_no_longer_matches_latest_
     service.scan_once().await?;
 
     assert!(gitlab.created_diff_discussions().is_empty());
-    let fallback_notes = gitlab.created_note_bodies();
-    assert_eq!(fallback_notes.len(), 1);
+    assert!(gitlab.created_note_bodies().is_empty());
+    let overview_discussions = gitlab.created_overview_discussions();
+    assert_eq!(overview_discussions.len(), 1);
     assert!(
-        fallback_notes[0]
+        overview_discussions[0]
             .contains("https://gitlab.example.com/group/repo/-/blob/sha46/src/lib.rs#L10")
     );
     Ok(())
@@ -946,7 +951,7 @@ async fn inline_review_comments_fallback_to_note_when_marker_prefetch_fails() ->
 }
 
 #[tokio::test]
-async fn inline_review_comments_fallback_to_note_when_inline_post_fails() -> Result<()> {
+async fn rejected_inline_discussion_starts_overview_discussion() -> Result<()> {
     let mut config = test_config();
     config.feature_flags.gitlab_inline_review_comments = true;
 
@@ -1014,7 +1019,10 @@ async fn inline_review_comments_fallback_to_note_when_inline_post_fails() -> Res
     let fallback_notes = gitlab.created_note_bodies();
     assert_eq!(fallback_notes.len(), 1);
     assert!(fallback_notes[0].contains("Overall context."));
-    assert!(fallback_notes[0].contains("[src/lib.rs:10-10]"));
+    assert!(!fallback_notes[0].contains("Fallback finding"));
+    let overview_discussions = gitlab.created_overview_discussions();
+    assert_eq!(overview_discussions.len(), 1);
+    assert!(overview_discussions[0].contains("[src/lib.rs:10-10]"));
     Ok(())
 }
 
@@ -1092,6 +1100,15 @@ async fn inline_review_comments_use_source_project_links_for_fork_mrs() -> Resul
     assert!(
         fallback_notes[0]
             .contains("https://gitlab.example.com/fork/source/-/blob/sha50/src/lib.rs#L10")
+    );
+    let overview_discussions = gitlab.created_overview_discussions();
+    assert_eq!(overview_discussions.len(), 1);
+    assert_eq!(
+        overview_discussions[0]
+            .matches("https://gitlab.example.com/fork/source/-/blob/sha50/src/lib.rs#L10")
+            .count(),
+        2,
+        "the location and the body both link to the fork"
     );
     Ok(())
 }

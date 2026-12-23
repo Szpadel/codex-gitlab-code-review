@@ -8,7 +8,7 @@ use std::sync::{
 };
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
-    matchers::{body_string_contains, header_exists, method, path, query_param},
+    matchers::{body_json, body_string_contains, header_exists, method, path, query_param},
 };
 
 fn retry_test_client(server: &MockServer, max_attempts: u32) -> Result<GitLabClient> {
@@ -148,6 +148,7 @@ async fn write_confirmation_rejects_old_or_foreign_identical_notes() -> Result<(
         MergeRequest,
         Discussion,
         DiffDiscussion,
+        OverviewDiscussion,
     }
 
     let body = "Mention command failed. Check service logs for details.";
@@ -167,6 +168,7 @@ async fn write_confirmation_rejects_old_or_foreign_identical_notes() -> Result<(
             WriteTarget::MergeRequest,
             WriteTarget::Discussion,
             WriteTarget::DiffDiscussion,
+            WriteTarget::OverviewDiscussion,
         ] {
             let server = MockServer::start().await;
             mount_current_bot_user(&server).await;
@@ -178,7 +180,7 @@ async fn write_confirmation_rejects_old_or_foreign_identical_notes() -> Result<(
                     "discussions/discussion-1",
                     vec![discussion_json("discussion-1", vec![note.clone()])],
                 ),
-                WriteTarget::DiffDiscussion => (
+                WriteTarget::DiffDiscussion | WriteTarget::OverviewDiscussion => (
                     "discussions",
                     "discussions",
                     vec![discussion_json("discussion-1", vec![note.clone()])],
@@ -207,6 +209,9 @@ async fn write_confirmation_rejects_old_or_foreign_identical_notes() -> Result<(
                     client
                         .create_discussion_note("group/repo", 7, "discussion-1", body)
                         .await
+                }
+                WriteTarget::OverviewDiscussion => {
+                    client.create_discussion("group/repo", 7, body).await
                 }
                 WriteTarget::DiffDiscussion => {
                     client
@@ -1570,6 +1575,30 @@ async fn create_diff_discussion_posts_position_form_fields() -> Result<()> {
             },
         )
         .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_discussion_posts_only_the_body() -> Result<()> {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/api/v4/projects/group%2Frepo/merge_requests/4/discussions",
+        ))
+        .and(header_exists("PRIVATE-TOKEN"))
+        .and(body_json(serde_json::json!({ "body": "overview review" })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+            "id": "discussion-78"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    GitLabClient::new(&server.uri(), "token")?
+        .create_discussion("group/repo", 4, "overview review")
+        .await?;
+
+    server.verify().await;
     Ok(())
 }
 

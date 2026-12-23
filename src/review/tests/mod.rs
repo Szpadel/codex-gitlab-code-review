@@ -22,8 +22,10 @@ use sqlx::Row;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+mod fallback_republication;
 mod mention_shutdown;
 mod mentions;
+mod overview_discussions;
 mod pending_mentions;
 mod pending_retry_concurrency;
 mod pending_reviews;

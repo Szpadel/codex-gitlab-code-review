@@ -1,4 +1,4 @@
-//! Publishes review findings with inline anchors and fallback MR notes.
+//! Publishes review findings as inline threads, overview threads, or fallback MR notes.
 
 use crate::codex_runner::{ReviewComment, repo_checkout_root};
 use crate::config::Config;
@@ -136,7 +136,7 @@ pub(crate) async fn post_review_comment(request: PostReviewCommentRequest<'_>) -
             return Ok(());
         }
     };
-    let fallback_findings = publish_inline_findings(
+    let fallback_findings = publish_finding_threads(
         &request,
         options,
         worktree_root.as_str(),
@@ -167,23 +167,24 @@ pub(crate) async fn post_review_comment(request: PostReviewCommentRequest<'_>) -
     Ok(())
 }
 
-/// Returns unposted, unique findings. Stops inline writes after the first posting failure.
-async fn publish_inline_findings(
+/// Posts each unique finding as its own thread, inline when the diff allows it.
+/// Stops at the first finding that cannot be posted and returns it with the remaining ones.
+async fn publish_finding_threads(
     request: &PostReviewCommentRequest<'_>,
     options: ReviewCommentPostingOptions<'_>,
     worktree_root: &str,
     mut seen_finding_markers: HashSet<String>,
 ) -> Vec<ReviewFinding> {
     let (latest_version, anchors_by_path) = inline_context_or_fallback(request).await;
-    let mut fallback_findings = Vec::new();
-    let mut findings = request.comment.findings.iter().peekable();
+    let mut findings = request.comment.findings.iter().filter(|finding| {
+        seen_finding_markers.insert(finding_marker(
+            options.finding_marker_prefix,
+            request.head_sha,
+            finding,
+        ))
+    });
     while let Some(finding) = findings.next() {
-        let marker = finding_marker(options.finding_marker_prefix, request.head_sha, finding);
-        if !seen_finding_markers.insert(marker.clone()) {
-            continue;
-        }
-
-        let Some(discussion) = build_inline_discussion(
+        let inline_discussion = build_inline_discussion(
             finding,
             latest_version.as_ref(),
             &anchors_by_path,
@@ -191,27 +192,22 @@ async fn publish_inline_findings(
             request.head_sha,
             request.project.source_web_base.as_str(),
             worktree_root,
-        ) else {
-            fallback_findings.push(finding.clone());
-            continue;
+        );
+        let posted_inline = match &inline_discussion {
+            Some(discussion) => post_inline_discussion_best_effort(request, discussion).await,
+            None => false,
         };
-        if !post_inline_discussion_best_effort(request, &discussion).await {
-            fallback_findings.push(finding.clone());
-            for remaining in findings {
-                let marker =
-                    finding_marker(options.finding_marker_prefix, request.head_sha, remaining);
-                if seen_finding_markers.insert(marker) {
-                    fallback_findings.push(remaining.clone());
-                }
-            }
-            break;
+        if !posted_inline
+            && !post_overview_discussion_best_effort(request, options, finding, worktree_root).await
+        {
+            return std::iter::once(finding).chain(findings).cloned().collect();
         }
     }
 
-    fallback_findings
+    Vec::new()
 }
 
-/// Logs metadata failures and disables inline anchors so findings use the fallback note.
+/// Logs metadata failures and disables inline anchors so findings use overview threads.
 async fn inline_context_or_fallback(
     request: &PostReviewCommentRequest<'_>,
 ) -> (
@@ -234,14 +230,14 @@ async fn inline_context_or_fallback(
                 iid = request.mr.iid,
                 head_sha = request.head_sha,
                 error = %err,
-                "failed to load inline review metadata; falling back to regular MR note"
+                "failed to load inline review metadata; falling back to overview threads"
             );
             (None, HashMap::new())
         }
     }
 }
 
-/// Logs a failed inline write so the caller can publish this and later findings in one note.
+/// Logs a failed inline write so the caller can publish the finding as an overview thread.
 async fn post_inline_discussion_best_effort(
     request: &PostReviewCommentRequest<'_>,
     discussion: &MergeRequestDiffDiscussion,
@@ -256,11 +252,63 @@ async fn post_inline_discussion_best_effort(
             iid = request.mr.iid,
             head_sha = request.head_sha,
             error = %err,
-            "failed to post inline review discussion; falling back to regular MR note"
+            "failed to post inline review discussion; falling back to overview thread"
         );
         return false;
     }
     true
+}
+
+/// Logs a failed overview write so the caller can publish this and later findings in one note.
+async fn post_overview_discussion_best_effort(
+    request: &PostReviewCommentRequest<'_>,
+    options: ReviewCommentPostingOptions<'_>,
+    finding: &ReviewFinding,
+    worktree_root: &str,
+) -> bool {
+    let project_web_base = request.project.source_web_base.as_str();
+    let content = format!(
+        "{}\n\n{}\n\n{}",
+        finding_thread_title(options, finding),
+        markdown_reference(request.head_sha, finding, project_web_base, worktree_root),
+        rewrite_code_references(
+            &finding.body,
+            "",
+            project_web_base,
+            request.head_sha,
+            worktree_root,
+        ),
+    );
+    let body = finding_thread_body(options, request.head_sha, finding, &content);
+    if let Err(err) = request
+        .gitlab
+        .create_discussion(request.repo, request.mr.iid, &body)
+        .await
+    {
+        warn!(
+            request.repo,
+            iid = request.mr.iid,
+            head_sha = request.head_sha,
+            error = %err,
+            "failed to post overview review discussion; falling back to regular MR note"
+        );
+        return false;
+    }
+    true
+}
+
+/// Ends with the service-owned marker used to recognize the finding later.
+fn finding_thread_body(
+    options: ReviewCommentPostingOptions<'_>,
+    head_sha: &str,
+    finding: &ReviewFinding,
+    content: &str,
+) -> String {
+    format!(
+        "{}\n\n{}",
+        sanitize_comment_text(options.config, content),
+        finding_marker(options.finding_marker_prefix, head_sha, finding)
+    )
 }
 
 async fn load_inline_review_context(
@@ -304,7 +352,7 @@ fn build_inline_discussion(
 
     let content = format!(
         "{}\n\n{}",
-        inline_discussion_title(options, finding),
+        finding_thread_title(options, finding),
         rewrite_code_references(
             &finding.body,
             relative_path.as_str(),
@@ -313,14 +361,8 @@ fn build_inline_discussion(
             worktree_root,
         ),
     );
-    let body = format!(
-        "{}\n\n{}",
-        sanitize_comment_text(options.config, &content),
-        finding_marker(options.finding_marker_prefix, head_sha, finding)
-    );
-
     Some(MergeRequestDiffDiscussion {
-        body,
+        body: finding_thread_body(options, head_sha, finding, &content),
         position: DiffDiscussionPosition {
             base_sha: latest_version.base_commit_sha.clone(),
             head_sha: latest_version.head_commit_sha.clone(),
@@ -662,7 +704,7 @@ fn posting_options(config: &Config, lane: ReviewLane) -> ReviewCommentPostingOpt
     }
 }
 
-fn inline_discussion_title(
+fn finding_thread_title(
     options: ReviewCommentPostingOptions<'_>,
     finding: &ReviewFinding,
 ) -> String {
