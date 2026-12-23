@@ -2,7 +2,7 @@
 
 use crate::codex_runner::{ReviewComment, repo_checkout_root};
 use crate::config::Config;
-use crate::flow::comment_text::sanitize_comment_text;
+use crate::flow::comment_text::sanitize_review_text;
 use crate::flow::review_project::ResolvedReviewProject;
 use crate::gitlab::{
     DiffDiscussionPosition, GitLabApi, MergeRequest, MergeRequestDiff, MergeRequestDiffDiscussion,
@@ -306,7 +306,7 @@ fn finding_thread_body(
 ) -> String {
     format!(
         "{}\n\n{}",
-        sanitize_comment_text(options.config, content),
+        sanitize_review_text(options.config, content),
         finding_marker(options.finding_marker_prefix, head_sha, finding)
     )
 }
@@ -521,7 +521,7 @@ fn build_fallback_note_body(
         sections.push(notice);
     }
 
-    let mut body = sanitize_comment_text(options.config, &sections.join("\n\n"));
+    let mut body = sanitize_review_text(options.config, &sections.join("\n\n"));
     if !body.is_empty() {
         body.push_str("\n\n");
     }
@@ -558,7 +558,7 @@ fn legacy_note_body(
     head_sha: &str,
     body: &str,
 ) -> String {
-    let body = sanitize_comment_text(options.config, body);
+    let body = sanitize_review_text(options.config, body);
     if options.review_label == "Review" {
         format!(
             "{body}\n\n{}{} -->",

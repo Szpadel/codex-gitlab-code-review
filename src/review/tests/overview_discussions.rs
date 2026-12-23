@@ -146,3 +146,81 @@ async fn retry_of_the_same_head_does_not_repeat_overview_discussions() -> Result
     assert!(!notes[0].contains("Outside the diff"), "{}", notes[0]);
     Ok(())
 }
+
+/// GitLab drops carriage returns before it looks for `/command` at the start of a line.
+fn quick_action_lines(body: &str) -> Vec<String> {
+    body.replace('\r', "")
+        .lines()
+        .filter(|line| {
+            line.strip_prefix('/')
+                .is_some_and(|rest| rest.starts_with(|ch: char| ch.is_ascii_alphabetic()))
+        })
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn review_text_cannot_run_gitlab_quick_actions() -> Result<()> {
+    for (threads_available, inline_comments) in [(true, true), (false, true), (true, false)] {
+        let inner = fake_gitlab(vec![mr(1, HEAD)]);
+        let mut gitlab = gitlab(&inner);
+        if !threads_available {
+            gitlab.create_discussion_error = Some("threads unavailable".to_string());
+        }
+        let gitlab = Arc::new(gitlab);
+        let state = Arc::new(ReviewStateStore::new(":memory:").await?);
+        let hostile = "/approve\nSee src/lib.rs and and/or.\n/merge\r\n\r/close\n// kept";
+        let findings = ["src/lib.rs", "src/other.rs"]
+            .map(|path| ReviewFinding {
+                title: "Title\n/label ~reviewed".to_string(),
+                body: hostile.to_string(),
+                ..finding("", path)
+            })
+            .to_vec();
+        let runner = Arc::new(FakeRunner {
+            result: Mutex::new(Some(CodexResult::Comment(ReviewComment {
+                summary: "needs changes".to_string(),
+                overall_explanation: Some(hostile.to_string()),
+                overall_confidence_score: None,
+                findings,
+                body: hostile.to_string(),
+                omitted_duplicate_count: 0,
+            }))),
+            calls: Mutex::new(0),
+        });
+        let mut config = test_config();
+        config.feature_flags.gitlab_inline_review_comments = inline_comments;
+        ReviewService::new(
+            config,
+            gitlab.clone(),
+            state,
+            runner,
+            1,
+            default_created_after(),
+        )
+        .scan_once()
+        .await?;
+
+        let inline = gitlab.created_diff_discussions();
+        let overview = gitlab.created_overview_discussions();
+        let notes = gitlab.created_note_bodies();
+        assert_eq!(inline.len(), usize::from(inline_comments));
+        assert_eq!(
+            overview.len(),
+            usize::from(inline_comments && threads_available)
+        );
+        assert_eq!(notes.len(), 1);
+        for body in inline
+            .into_iter()
+            .map(|discussion| discussion.body)
+            .chain(overview)
+            .chain(notes)
+        {
+            assert_eq!(quick_action_lines(&body), Vec::<String>::new(), "{body}");
+            assert!(body.contains("\\/approve"), "{body}");
+            assert!(body.contains("and/or"), "{body}");
+            assert!(body.contains("// kept"), "{body}");
+        }
+    }
+    Ok(())
+}
