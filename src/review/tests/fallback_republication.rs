@@ -77,15 +77,15 @@ fn diff_version(id: u64, head: &str) -> MergeRequestDiffVersion {
     }
 }
 
-/// The head moves during the first review, so its findings cannot be posted
-/// inline. The second review reports the same finding on the new head.
-#[tokio::test]
-async fn finding_reported_before_and_after_head_moves_is_published_once() -> Result<()> {
+/// Reviews with inline comments enabled. Line 10 of `src/lib.rs` is in the diff of `SECOND_HEAD`.
+async fn review_service(
+    inner: &Arc<FakeGitLab>,
+    harness: &Arc<FakeRunnerHarness>,
+) -> Result<(ReviewService, Arc<InlineReviewGitLab>)> {
     let mut config = test_config();
     config.feature_flags.gitlab_inline_review_comments = true;
-    let inner = fake_gitlab(vec![mr(1, FIRST_HEAD)]);
     let mut gitlab = InlineReviewGitLab::new(
-        Arc::clone(&inner),
+        Arc::clone(inner),
         vec![diff_version(2, SECOND_HEAD), diff_version(1, FIRST_HEAD)],
         vec![MergeRequestDiff {
             old_path: "src/lib.rs".to_string(),
@@ -100,21 +100,6 @@ async fn finding_reported_before_and_after_head_moves_is_published_once() -> Res
     );
     gitlab.persist_writes = true;
     let gitlab = Arc::new(gitlab);
-
-    let harness = Arc::new(FakeRunnerHarness::default());
-    harness.push_app_server(app_server(review_turn(&[REPEATED])));
-    // The model can only match the earlier note if the service offers it.
-    harness.push_app_server(app_server(
-        review_turn(&[REPEATED, FRESH])
-            .into_iter()
-            .chain(scripted_turn(
-                "dedup",
-                &json!({
-                    "duplicates": [{ "finding_id": "finding-0", "discussion_id": "discussion-1" }]
-                })
-                .to_string(),
-            )),
-    ));
     let state = Arc::new(ReviewStateStore::new(":memory:").await?);
     let runner = DockerCodexRunner::new_with_test_runtime(
         config.codex.clone(),
@@ -139,6 +124,49 @@ async fn finding_reported_before_and_after_head_moves_is_published_once() -> Res
         1,
         default_created_after(),
     );
+    Ok((service, gitlab))
+}
+
+/// Reports `REPEATED` and `FRESH`. The model can only match `REPEATED` to the
+/// earlier comment `discussion-1` if the service offers that comment.
+fn review_with_repeated_finding() -> ScriptedAppServer {
+    app_server(
+        review_turn(&[REPEATED, FRESH])
+            .into_iter()
+            .chain(scripted_turn(
+                "dedup",
+                &json!({
+                    "duplicates": [{ "finding_id": "finding-0", "discussion_id": "discussion-1" }]
+                })
+                .to_string(),
+            )),
+    )
+}
+
+fn published_count(gitlab: &InlineReviewGitLab, title: &str) -> usize {
+    gitlab
+        .created_note_bodies()
+        .into_iter()
+        .chain(gitlab.created_overview_discussions())
+        .chain(
+            gitlab
+                .created_diff_discussions()
+                .into_iter()
+                .map(|discussion| discussion.body),
+        )
+        .map(|body| body.matches(title).count())
+        .sum()
+}
+
+/// The head moves during the first review, so its findings cannot be posted
+/// inline. The second review reports the same finding on the new head.
+#[tokio::test]
+async fn finding_reported_before_and_after_head_moves_is_published_once() -> Result<()> {
+    let inner = fake_gitlab(vec![mr(1, FIRST_HEAD)]);
+    let harness = Arc::new(FakeRunnerHarness::default());
+    harness.push_app_server(app_server(review_turn(&[REPEATED])));
+    harness.push_app_server(review_with_repeated_finding());
+    let (service, gitlab) = review_service(&inner, &harness).await?;
 
     service.scan_once().await?;
     inner.mrs.lock().unwrap()[0].sha = Some(SECOND_HEAD.to_string());
@@ -149,24 +177,38 @@ async fn finding_reported_before_and_after_head_moves_is_published_once() -> Res
         2,
         "both heads are reviewed"
     );
-    let published = gitlab
-        .created_note_bodies()
-        .into_iter()
-        .chain(
-            gitlab
-                .created_diff_discussions()
-                .into_iter()
-                .map(|d| d.body),
-        )
-        .chain(gitlab.created_overview_discussions())
-        .collect::<Vec<_>>();
-    let count = |title: &str| {
-        published
-            .iter()
-            .map(|body| body.matches(title).count())
-            .sum::<usize>()
-    };
-    assert_eq!(count(FRESH), 1, "{published:#?}");
-    assert_eq!(count(REPEATED), 1, "{published:#?}");
+    assert_eq!(published_count(&gitlab, FRESH), 1);
+    assert_eq!(published_count(&gitlab, REPEATED), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn finding_from_an_earlier_note_is_not_posted_again() -> Result<()> {
+    let inner = fake_gitlab(vec![mr(1, SECOND_HEAD)]);
+    inner.discussions.lock().unwrap().insert(
+        ("group/repo".to_string(), 1),
+        vec![MergeRequestDiscussion {
+            id: "discussion-1".to_string(),
+            individual_note: true,
+            notes: vec![DiscussionNote {
+                id: 1,
+                body: format!(
+                    "Review comment:\n\n- {REPEATED}\n\n<!-- codex-review-finding:sha={FIRST_HEAD} key=0123456789abcdef -->"
+                ),
+                author: inner.bot_user.clone(),
+                system: false,
+                in_reply_to_id: None,
+                created_at: None,
+            }],
+        }],
+    );
+    let harness = Arc::new(FakeRunnerHarness::default());
+    harness.push_app_server(review_with_repeated_finding());
+    let (service, gitlab) = review_service(&inner, &harness).await?;
+
+    service.scan_once().await?;
+
+    assert_eq!(published_count(&gitlab, FRESH), 1);
+    assert_eq!(published_count(&gitlab, REPEATED), 0);
     Ok(())
 }

@@ -168,6 +168,8 @@ pub(crate) fn finding_markers_from_text(text: &str, prefix: &str) -> Vec<Finding
     markers
 }
 
+/// Returns the bot's threads, and its regular notes that contain findings.
+/// Skips other notes because their general text could match an unrelated finding.
 pub(crate) fn existing_review_threads(
     discussions: &[MergeRequestDiscussion],
     bot_user_id: u64,
@@ -179,7 +181,6 @@ pub(crate) fn existing_review_threads(
 
     discussions
         .iter()
-        .filter(|discussion| !discussion.individual_note)
         .filter_map(|discussion| {
             let root = discussion
                 .notes
@@ -194,6 +195,9 @@ pub(crate) fn existing_review_threads(
                     .next()
                     .map(|marker| marker.head_sha)
             });
+            if discussion.individual_note && reviewed_head_sha.is_none() {
+                return None;
+            }
             Some(ExistingReviewThread {
                 discussion_id: discussion.id.clone(),
                 body: root.body.clone(),
@@ -255,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn extracts_only_real_bot_root_threads() {
+    fn extracts_bot_threads_and_bot_notes_with_findings() {
         let security_prefix = "<!-- codex-security-review-finding:sha=";
         let marker = format!("{security_prefix}{SHA} key=0123456789abcdef -->");
         let eligible = MergeRequestDiscussion {
@@ -266,10 +270,20 @@ mod tests {
                 note(2, 9, "human reply"),
             ],
         };
-        let individual = MergeRequestDiscussion {
-            id: "individual".to_string(),
+        let finding_note = MergeRequestDiscussion {
+            id: "finding-note".to_string(),
             individual_note: true,
             notes: vec![note(3, 7, &marker)],
+        };
+        let summary_note = MergeRequestDiscussion {
+            id: "summary-note".to_string(),
+            individual_note: true,
+            notes: vec![note(7, 7, "summary\n<!-- codex-review:sha=sha1 -->")],
+        };
+        let human_note = MergeRequestDiscussion {
+            id: "human-note".to_string(),
+            individual_note: true,
+            notes: vec![note(8, 9, &marker)],
         };
         let human_root = MergeRequestDiscussion {
             id: "human".to_string(),
@@ -285,18 +299,32 @@ mod tests {
         };
 
         let threads = existing_review_threads(
-            &[eligible, individual, human_root, system],
+            &[
+                eligible,
+                finding_note,
+                summary_note,
+                human_note,
+                human_root,
+                system,
+            ],
             7,
             &[PREFIX.to_string(), security_prefix.to_string()],
         );
 
         assert_eq!(
             threads,
-            vec![ExistingReviewThread {
-                discussion_id: "eligible".to_string(),
-                body: format!("finding\n{marker}"),
-                reviewed_head_sha: Some(SHA.to_string()),
-            }]
+            vec![
+                ExistingReviewThread {
+                    discussion_id: "eligible".to_string(),
+                    body: format!("finding\n{marker}"),
+                    reviewed_head_sha: Some(SHA.to_string()),
+                },
+                ExistingReviewThread {
+                    discussion_id: "finding-note".to_string(),
+                    body: marker,
+                    reviewed_head_sha: Some(SHA.to_string()),
+                },
+            ]
         );
     }
 
