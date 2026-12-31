@@ -1174,6 +1174,25 @@ fn normalize_api_base_appends_api_path() -> Result<()> {
 }
 
 #[tokio::test]
+async fn update_note_puts_body_to_note_endpoint() -> Result<()> {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path(
+            "/api/v4/projects/group%2Frepo/merge_requests/1/notes/9",
+        ))
+        .and(header_exists("PRIVATE-TOKEN"))
+        .and(body_json(serde_json::json!({ "body": "status" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": 9})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = GitLabClient::new(&server.uri(), "token")?;
+    client.update_note("group/repo", 1, 9, "status").await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn delete_award_accepts_no_content() -> Result<()> {
     let server = MockServer::start().await;
     let response = ResponseTemplate::new(204);

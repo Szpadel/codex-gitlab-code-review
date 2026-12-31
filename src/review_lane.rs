@@ -59,6 +59,11 @@ impl ReviewLane {
         matches!(self, Self::General)
     }
 
+    /// Marks MRs whose review Codex's cyber policy rejected; only security reviews do.
+    pub(crate) const fn uses_flagged_award(self) -> bool {
+        matches!(self, Self::Security)
+    }
+
     /// Selects the marker identifying this lane's summary comments.
     pub(crate) fn comment_marker_prefix(self, config: &Config) -> &str {
         match self {
